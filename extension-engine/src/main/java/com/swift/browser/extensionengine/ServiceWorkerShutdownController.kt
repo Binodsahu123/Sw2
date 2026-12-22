@@ -18,7 +18,8 @@ class ServiceWorkerShutdownController(
     private val executionBackend: ServiceWorkerExecutionBackend? = null,
     private val v8Backend: ServiceWorkerExecutionBackend? = null,
     private val extensionRegistry: ExtensionRegistry? = null,
-    private val lifecyclePolicy: Mv3ServiceWorkerLifecycleCoordinator
+    private val lifecyclePolicy: Mv3ServiceWorkerLifecycleCoordinator,
+    private val webViewFallbackBackend: ServiceWorkerExecutionBackend? = null
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val tokens = ConcurrentHashMap<String, Long>()
@@ -140,8 +141,10 @@ class ServiceWorkerShutdownController(
                 if (ext?.manifestVersion ?: 0 >= 3) {
                     if (!terminal) {
                         v8Backend?.notifyLowMemory(id)
+                        webViewFallbackBackend?.notifyLowMemory(id)
                     }
                     v8Backend?.stopWorker(id)
+                    webViewFallbackBackend?.stopWorker(id)
                 } else {
                     executionBackend?.stopWorker(id)
                 }
@@ -174,6 +177,7 @@ class ServiceWorkerShutdownController(
         val ext = extensionRegistry?.getExtension(id)
         if (ext?.manifestVersion ?: 0 >= 3) {
             v8Backend?.stopWorker(id)
+            webViewFallbackBackend?.stopWorker(id)
         } else {
             executionBackend?.stopWorker(id)
         }

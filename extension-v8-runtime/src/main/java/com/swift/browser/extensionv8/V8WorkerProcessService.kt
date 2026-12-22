@@ -41,7 +41,9 @@ class V8WorkerProcessService : Service() {
         val manifestJson: String,
         val messagesJson: String,
         val allowedInPrivate: Boolean,
-        val allowedFileSchemeAccess: Boolean
+        val allowedFileSchemeAccess: Boolean,
+        val blockedHostPatternsJson: String = "[]",
+        val blockedPermissionsJson: String = "[]"
     )
 
     // Policy updates can arrive as soon as an extension is installed. Keep them in
@@ -57,14 +59,18 @@ class V8WorkerProcessService : Service() {
             permissionsJson = policy.permissionsJson,
             hostPatternsJson = policy.hostPatternsJson,
             manifestJson = policy.manifestJson,
-            messagesJson = policy.messagesJson
+            messagesJson = policy.messagesJson,
+            blockedHostPatternsJson = policy.blockedHostPatternsJson,
+            blockedPermissionsJson = policy.blockedPermissionsJson
         )
         V8NativeBridge.updateExtensionPermissions(
             extensionId = extensionId,
             permissionsJson = policy.permissionsJson,
             hostPatternsJson = policy.hostPatternsJson,
             allowedInPrivate = policy.allowedInPrivate,
-            allowedFileSchemeAccess = policy.allowedFileSchemeAccess
+            allowedFileSchemeAccess = policy.allowedFileSchemeAccess,
+            blockedHostPatternsJson = policy.blockedHostPatternsJson,
+            blockedPermissionsJson = policy.blockedPermissionsJson
         )
     }
 
@@ -120,14 +126,19 @@ class V8WorkerProcessService : Service() {
             val ready = runCatching { V8NativeBridge.ensureReadyForWorker() }
                 .onFailure { Log.e(TAG, "V8 ensureReady failed in :v8worker", it) }
                 .getOrDefault(false)
-            if (!ready && V8NativeBridge.getV8State() == V8BridgeState.FAILED) {
+            if (!ready &&
+                V8NativeBridge.getV8State() == V8BridgeState.FAILED &&
+                !V8NativeBridge.isNonRetryableFailure()
+            ) {
                 // A failed V8::Initialize() is process-global and cannot be repaired by
                 // another call in the same process. Retire only the isolated :v8worker
                 // process after returning the failure to the Binder caller. The main
                 // browser/WebView process is never terminated by this recovery path.
+                // Skip retirement when native libraries are absent or ABI is invalid,
+                // because restarting :v8worker can never fix a missing .so build.
                 workerBootExecutor.execute {
                     try { Thread.sleep(150L) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
-                    if (V8NativeBridge.getV8State() == V8BridgeState.FAILED) {
+                    if (V8NativeBridge.getV8State() == V8BridgeState.FAILED && !V8NativeBridge.isNonRetryableFailure()) {
                         Log.e(TAG, "RESTART_ISOLATED_V8_PROCESS: terminal V8 initialization failure; retiring :v8worker")
                         android.os.Process.killProcess(android.os.Process.myPid())
                     }
@@ -136,14 +147,15 @@ class V8WorkerProcessService : Service() {
             return ready
         }
 
-        override fun getBackendStatus(): String = when (V8NativeBridge.getV8State()) {
-            V8BridgeState.READY -> "NATIVE_V8_READY"
-            V8BridgeState.LOADED -> "NATIVE_V8_LOADED"
-            V8BridgeState.LOADING -> "NATIVE_V8_LOADING"
-            V8BridgeState.INITIALIZING -> "NATIVE_V8_INITIALIZING"
-            V8BridgeState.ABI_INVALID -> "NATIVE_V8_ABI_INVALID"
-            V8BridgeState.FAILED -> "NATIVE_V8_FAILED"
-            V8BridgeState.NOT_LOADED -> "NATIVE_V8_STANDBY"
+        override fun getBackendStatus(): String = when {
+            V8NativeBridge.isMissingNativeLibraries() -> "NATIVE_V8_LIBS_MISSING"
+            V8NativeBridge.getV8State() == V8BridgeState.READY -> "NATIVE_V8_READY"
+            V8NativeBridge.getV8State() == V8BridgeState.LOADED -> "NATIVE_V8_LOADED"
+            V8NativeBridge.getV8State() == V8BridgeState.LOADING -> "NATIVE_V8_LOADING"
+            V8NativeBridge.getV8State() == V8BridgeState.INITIALIZING -> "NATIVE_V8_INITIALIZING"
+            V8NativeBridge.getV8State() == V8BridgeState.ABI_INVALID -> "NATIVE_V8_ABI_INVALID"
+            V8NativeBridge.getV8State() == V8BridgeState.FAILED -> "NATIVE_V8_FAILED"
+            else -> "NATIVE_V8_STANDBY"
         }
 
         override fun getV8Version(): String = V8NativeBridge.getV8Version()
@@ -201,12 +213,11 @@ class V8WorkerProcessService : Service() {
                         Log.e(TAG, "Failed forwarding native initialization failure for $extensionId", err)
                     }
                     // V8 initialization is process-global and terminal after a failed
-                    // Initialize()/Dispose() sequence. Never retry it in the same process.
-                    // This service runs in :v8worker, so terminating this process cannot
-                    // terminate the browser UI/WebView process. Binder death lets the main
-                    // process reconnect to a fresh runtime on the next worker start.
-                    if (V8NativeBridge.getV8State() == V8BridgeState.FAILED ||
-                        V8NativeBridge.getV8State() == V8BridgeState.ABI_INVALID) {
+                    // Initialize()/Dispose() sequence. Only retire :v8worker for genuine
+                    // in-process V8 init failures — never loop when .so binaries are absent
+                    // or the ABI is unsupported.
+                    if (V8NativeBridge.getV8State() == V8BridgeState.FAILED &&
+                        !V8NativeBridge.isNonRetryableFailure()) {
                         Log.e(TAG, "RESTART_ISOLATED_V8_PROCESS: resetting terminal native runtime state")
                         android.os.Process.killProcess(android.os.Process.myPid())
                     }
@@ -355,6 +366,30 @@ class V8WorkerProcessService : Service() {
             messagesOrPath: String,
             messagesIsFile: Boolean
         ) {
+            configureExtensionPolicyWithBlocks(
+                extensionId = extensionId,
+                permissionsJson = permissionsJson,
+                hostPatternsJson = hostPatternsJson,
+                manifestOrPath = manifestOrPath,
+                manifestIsFile = manifestIsFile,
+                messagesOrPath = messagesOrPath,
+                messagesIsFile = messagesIsFile,
+                blockedHostPatternsJson = "[]",
+                blockedPermissionsJson = "[]"
+            )
+        }
+
+        override fun configureExtensionPolicyWithBlocks(
+            extensionId: String,
+            permissionsJson: String,
+            hostPatternsJson: String,
+            manifestOrPath: String,
+            manifestIsFile: Boolean,
+            messagesOrPath: String,
+            messagesIsFile: Boolean,
+            blockedHostPatternsJson: String,
+            blockedPermissionsJson: String
+        ) {
             workerBootExecutor.execute {
                 val decodedPolicy = try {
                     Pair(
@@ -378,7 +413,9 @@ class V8WorkerProcessService : Service() {
                     manifestJson = manifest,
                     messagesJson = messages,
                     allowedInPrivate = previous?.allowedInPrivate ?: false,
-                    allowedFileSchemeAccess = previous?.allowedFileSchemeAccess ?: false
+                    allowedFileSchemeAccess = previous?.allowedFileSchemeAccess ?: false,
+                    blockedHostPatternsJson = blockedHostPatternsJson,
+                    blockedPermissionsJson = blockedPermissionsJson
                 )
                 if (V8NativeBridge.isLoaded()) synchronized(lockForExtension(extensionId)) { applyCachedNativePolicy(extensionId) }
                 else Log.d(TAG, "V8_POLICY_CACHED: extension=$extensionId; native V8 remains unloaded until worker demand")
@@ -391,6 +428,26 @@ class V8WorkerProcessService : Service() {
             hostPatternsJson: String,
             allowedInPrivate: Boolean,
             allowedFileSchemeAccess: Boolean
+        ) {
+            updateExtensionPermissionsWithBlocks(
+                extensionId = extensionId,
+                permissionsJson = permissionsJson,
+                hostPatternsJson = hostPatternsJson,
+                allowedInPrivate = allowedInPrivate,
+                allowedFileSchemeAccess = allowedFileSchemeAccess,
+                blockedHostPatternsJson = "[]",
+                blockedPermissionsJson = "[]"
+            )
+        }
+
+        override fun updateExtensionPermissionsWithBlocks(
+            extensionId: String,
+            permissionsJson: String,
+            hostPatternsJson: String,
+            allowedInPrivate: Boolean,
+            allowedFileSchemeAccess: Boolean,
+            blockedHostPatternsJson: String,
+            blockedPermissionsJson: String
         ) {
             workerBootExecutor.execute {
                 val previous = cachedNativePolicies[extensionId]
@@ -405,7 +462,9 @@ class V8WorkerProcessService : Service() {
                     permissionsJson = permissionsJson,
                     hostPatternsJson = hostPatternsJson,
                     allowedInPrivate = allowedInPrivate,
-                    allowedFileSchemeAccess = allowedFileSchemeAccess
+                    allowedFileSchemeAccess = allowedFileSchemeAccess,
+                    blockedHostPatternsJson = blockedHostPatternsJson,
+                    blockedPermissionsJson = blockedPermissionsJson
                 )
                 if (V8NativeBridge.isLoaded()) synchronized(lockForExtension(extensionId)) { applyCachedNativePolicy(extensionId) }
                 else Log.d(TAG, "V8_PERMISSION_POLICY_CACHED: extension=$extensionId; native V8 remains unloaded until worker demand")

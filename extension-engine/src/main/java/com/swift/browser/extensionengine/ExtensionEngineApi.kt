@@ -1527,11 +1527,8 @@ class ExtensionEngineApi private constructor(private val context: Context) {
         val isMv3 = ext?.isServiceWorker == true || (ext?.manifestVersion ?: 3) >= 3
         if (isMv3 && engineImpl != null) {
             val worker = engineImpl.swRegistry.getWorker(extensionId)
-            val backend = if (ext != null) engineImpl.backendSelector.selectBackendForExtension(ext) else engineImpl.v8Backend
-            val backendLabel = when (backend) {
-                is V8ServiceWorkerBackend -> "Native C++ V8 Isolate"
-                else -> "Native C++ V8 Isolate (Dormant)"
-            }
+            val backendLabel = engineImpl.backendSelector.getBackendDisplayName(extensionId)
+            val fallbackReason = engineImpl.backendSelector.nativeFallbackReason
             return WorkerDiagnosticSnapshot(
                 extensionId = extensionId,
                 isMV3 = true,
@@ -1541,7 +1538,11 @@ class ExtensionEngineApi private constructor(private val context: Context) {
                 keepaliveReasons = worker?.keepaliveReasons?.values?.map { it.reasonType } ?: emptyList(),
                 pendingEventCount = worker?.pendingEvents?.size ?: 0,
                 failureCount = worker?.crashCount ?: 0,
-                lastFailureReason = if ((worker?.crashCount ?: 0) > 0) "Worker crashed/restarted (${worker?.restartCount ?: 0} restarts)" else ""
+                lastFailureReason = when {
+                    (worker?.crashCount ?: 0) > 0 -> "Worker crashed/restarted (${worker?.restartCount ?: 0} restarts)"
+                    engineImpl.backendSelector.isUsingFallback(extensionId) && !fallbackReason.isNullOrBlank() -> "Fallback active: $fallbackReason"
+                    else -> ""
+                }
             )
         } else {
             val bgState = extensionManager.engine.backgroundScriptManager.getState(extensionId).name
@@ -1664,11 +1665,23 @@ class ExtensionEngineApi private constructor(private val context: Context) {
             put("enabledExtensions", enabledCount)
             put("mv3WorkersRegistered", mv3Workers.size)
             put("mv3WorkersRunning", runningMv3)
+            val fallbackActive = engineImpl?.backendSelector?.isUsingFallback() == true
+            val fallbackReason = engineImpl?.backendSelector?.nativeFallbackReason
+            val v8Status = engineImpl?.v8Backend?.getRemoteBackendStatus() ?: "NATIVE_V8_STANDBY"
             put("nativeV8Enabled", nativeV8Enabled)
             put("nativeV8BinaryLoaded", nativeV8Available)
+            put("nativeV8Status", v8Status)
+            put("webViewFallbackActive", fallbackActive)
+            if (!fallbackReason.isNullOrBlank()) {
+                put("fallbackReason", fallbackReason)
+            }
             put(
                 "activeExecutionEngine",
-                if (nativeV8Available) "Isolated Native C++ V8 (:v8worker)" else "Isolated Native C++ V8 (:v8worker standby)"
+                when {
+                    nativeV8Available -> "Isolated Native C++ V8 (:v8worker)"
+                    fallbackActive -> "WebView MV3 Worker Fallback (${fallbackReason ?: v8Status})"
+                    else -> "Native C++ V8 (:v8worker standby) + WebView fallback ready"
+                }
             )
             if (targetSnap != null) {
                 put("selectedExtension", org.json.JSONObject().apply {

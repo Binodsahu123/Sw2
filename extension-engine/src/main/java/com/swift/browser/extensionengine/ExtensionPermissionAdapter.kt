@@ -29,6 +29,86 @@ class ExtensionPermissionAdapter(
     private val permissionChangeListeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
     // (extId -> (tabId -> grantedOrigin)) for temporary Chrome `activeTab` grants
     private val activeTabGrants = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
+    // Tracks explicit BLOCK decisions set via adapter so live V8 sync includes arbitrary patterns
+    // without needing changes outside :extension-engine.
+    private val explicitBlockedHosts = ConcurrentHashMap<String, MutableSet<String>>()
+    private val explicitBlockedApis = ConcurrentHashMap<String, MutableSet<String>>()
+
+    fun hasRegisteredExtension(extensionId: String): Boolean {
+        val cleanExtId = extensionId.lowercase().trim()
+        if (cleanExtId.isBlank()) return false
+        return registry?.getExtension(cleanExtId) != null
+    }
+
+    fun isHostExplicitlyBlocked(
+        extensionId: String,
+        url: String?,
+        isPrivate: Boolean = false
+    ): Boolean {
+        if (url.isNullOrBlank()) return false
+        val cleanExtId = extensionId.lowercase().trim()
+        if (cleanExtId.isBlank()) return false
+        return permissionRepo.isHostExplicitlyBlocked(cleanExtId, url, isPrivate)
+    }
+
+    fun getBlockedHostPatterns(extensionId: String, isPrivate: Boolean = false): List<String> {
+        val cleanExtId = extensionId.lowercase().trim()
+        if (cleanExtId.isBlank()) return emptyList()
+        val blocked = linkedSetOf<String>()
+        explicitBlockedHosts["$cleanExtId:false"]?.let { blocked.addAll(it) }
+        if (isPrivate) {
+            explicitBlockedHosts["$cleanExtId:true"]?.let { blocked.addAll(it) }
+        }
+        val ext = registry?.getExtension(cleanExtId)
+        if (ext != null) {
+            val candidates = buildSet {
+                addAll(ext.hostPermissions)
+                addAll(ext.optionalHostPermissions)
+                ext.permissions.filterTo(this) { isHostPattern(it) }
+                ext.optionalPermissions.filterTo(this) { isHostPattern(it) }
+            }
+            val privateDenied = isPrivate && !isAllowedInPrivate(cleanExtId)
+            for (pattern in candidates) {
+                val trimmed = pattern.trim()
+                if (trimmed.isBlank()) continue
+                val isBlocked = permissionRepo.getHostDecision(cleanExtId, trimmed, false) == "BLOCK" ||
+                    (isPrivate && !privateDenied && permissionRepo.getHostDecision(cleanExtId, trimmed, true) == "BLOCK")
+                if (isBlocked) blocked.add(trimmed)
+            }
+        }
+        return blocked.toList().sorted()
+    }
+
+    fun getBlockedApiPermissions(extensionId: String, isPrivate: Boolean = false): List<String> {
+        val cleanExtId = extensionId.lowercase().trim()
+        if (cleanExtId.isBlank()) return emptyList()
+        val blocked = linkedSetOf<String>()
+        explicitBlockedApis["$cleanExtId:false"]?.let { blocked.addAll(it) }
+        if (isPrivate) {
+            explicitBlockedApis["$cleanExtId:true"]?.let { blocked.addAll(it) }
+        }
+        val ext = registry?.getExtension(cleanExtId)
+        val candidates = buildSet {
+            add("storage")
+            add("runtime")
+            add("tabs")
+            add("activetab")
+            add("sidepanel")
+            add("action")
+            if (ext != null) {
+                ext.permissions.filterNot { isHostPattern(it) }.mapTo(this) { it.lowercase().trim() }
+                ext.optionalPermissions.filterNot { isHostPattern(it) }.mapTo(this) { it.lowercase().trim() }
+            }
+        }
+        val privateDenied = isPrivate && !isAllowedInPrivate(cleanExtId)
+        for (perm in candidates) {
+            if (perm.isBlank()) continue
+            val isBlocked = permissionRepo.getApiDecision(cleanExtId, perm, false) == "BLOCK" ||
+                (isPrivate && !privateDenied && permissionRepo.getApiDecision(cleanExtId, perm, true) == "BLOCK")
+            if (isBlocked) blocked.add(perm)
+        }
+        return blocked.toList().sorted()
+    }
 
     fun setRegistry(extensionRegistry: ExtensionRegistry) {
         this.registry = extensionRegistry
@@ -58,7 +138,6 @@ class ExtensionPermissionAdapter(
         val cleanExtId = extensionId.lowercase().trim()
         val ext = registry?.getExtension(cleanExtId)
         if (ext != null && !ext.allowedInPrivate) return false
-        if (ext?.allowedInPrivate == true) return permissionRepo.isAllowedInPrivate(cleanExtId)
         return permissionRepo.isAllowedInPrivate(cleanExtId)
     }
 
@@ -167,6 +246,10 @@ class ExtensionPermissionAdapter(
     fun onExtensionUninstalled(extensionId: String) {
         val cleanExtId = extensionId.lowercase().trim()
         activeTabGrants.remove(cleanExtId)
+        explicitBlockedHosts.remove("$cleanExtId:false")
+        explicitBlockedHosts.remove("$cleanExtId:true")
+        explicitBlockedApis.remove("$cleanExtId:false")
+        explicitBlockedApis.remove("$cleanExtId:true")
         permissionRepo.removeAllForExtension(cleanExtId)
         notifyPermissionsChanged(cleanExtId)
     }
@@ -209,13 +292,20 @@ class ExtensionPermissionAdapter(
         for (origin in origins) {
             val cleanOrigin = origin.trim()
             if (cleanOrigin.isBlank()) continue
+            val lowerOrigin = cleanOrigin.lowercase()
+            if (lowerOrigin.startsWith("chrome://") ||
+                lowerOrigin.startsWith("swift://") ||
+                lowerOrigin.startsWith("about:") ||
+                (lowerOrigin.startsWith("file://") && !isAllowedFileSchemeAccess(cleanExtId))
+            ) {
+                return false
+            }
             if (permissionRepo.isHostExplicitlyBlocked(cleanExtId, cleanOrigin, isPrivate)) {
                 return false
             }
             val hasHost = grantedHosts.any { granted ->
                 ExtensionHostPatternMatcher.isSubsetPattern(cleanOrigin, granted) ||
-                        ExtensionHostPatternMatcher.matches(granted, cleanOrigin) ||
-                        granted == "<all_urls>" || granted == "*://*/*"
+                    ExtensionHostPatternMatcher.matches(granted, cleanOrigin)
             }
             if (!hasHost) {
                 return false
@@ -235,7 +325,17 @@ class ExtensionPermissionAdapter(
         isPrivate: Boolean = false
     ): Boolean {
         val ok = permissionRepo.setApiDecision(extensionId, permission, decision, isPrivate)
-        if (ok) notifyPermissionsChanged(extensionId)
+        if (ok) {
+            val cleanExtId = extensionId.lowercase().trim()
+            val cleanPerm = permission.lowercase().trim()
+            val key = "$cleanExtId:$isPrivate"
+            if (decision.equals("BLOCK", ignoreCase = true)) {
+                explicitBlockedApis.computeIfAbsent(key) { ConcurrentHashMap.newKeySet() }.add(cleanPerm)
+            } else {
+                explicitBlockedApis[key]?.remove(cleanPerm)
+            }
+            notifyPermissionsChanged(cleanExtId)
+        }
         return ok
     }
 
@@ -249,7 +349,17 @@ class ExtensionPermissionAdapter(
         isPrivate: Boolean = false
     ): Boolean {
         val ok = permissionRepo.setHostDecision(extensionId, hostPattern, decision, isPrivate)
-        if (ok) notifyPermissionsChanged(extensionId)
+        if (ok) {
+            val cleanExtId = extensionId.lowercase().trim()
+            val cleanPattern = hostPattern.trim()
+            val key = "$cleanExtId:$isPrivate"
+            if (decision.equals("BLOCK", ignoreCase = true)) {
+                explicitBlockedHosts.computeIfAbsent(key) { ConcurrentHashMap.newKeySet() }.add(cleanPattern)
+            } else {
+                explicitBlockedHosts[key]?.remove(cleanPattern)
+            }
+            notifyPermissionsChanged(cleanExtId)
+        }
         return ok
     }
 
@@ -326,6 +436,18 @@ class ExtensionPermissionAdapter(
 
         if (request.isPrivate && !isAllowedInPrivate(cleanExtId)) {
             onResult(ExtensionPermissionResult.Denied("Extension is not permitted to run in private browsing mode."))
+            return
+        }
+
+        val isInteractiveUiContext = request.sourceContext.equals("POPUP", ignoreCase = true) ||
+            request.sourceContext.equals("OPTIONS", ignoreCase = true)
+        if (!isInteractiveUiContext && !request.isUserGesture) {
+            onResult(
+                ExtensionPermissionResult.Error(
+                    "USER_GESTURE_REQUIRED",
+                    ExtensionPermissionErrors.USER_GESTURE_REQUIRED
+                )
+            )
             return
         }
 
@@ -452,9 +574,11 @@ class ExtensionPermissionAdapter(
         val cleanPerms = permissions.map { it.lowercase().trim() }.filter { it.isNotBlank() }
         val cleanOrigins = origins.map { it.trim() }.filter { it.isNotBlank() }
 
-        // Security check: cannot remove required manifest permissions
-        val requiredPerms = ext.permissions.map { it.lowercase().trim() }.toSet()
-        val requiredHosts = ext.hostPermissions.map { it.trim() }.toSet()
+        // Security check: cannot remove required manifest permissions (including MV2 host patterns in permissions[])
+        val requiredPerms = ext.permissions.filterNot { isHostPattern(it) }.map { it.lowercase().trim() }.toSet()
+        val requiredHosts = (ext.hostPermissions + ext.permissions.filter { isHostPattern(it) })
+            .map { ExtensionHostPatternMatcher.normalizePattern(it) }
+            .toSet()
 
         for (p in cleanPerms) {
             if (requiredPerms.contains(p)) {
@@ -469,7 +593,8 @@ class ExtensionPermissionAdapter(
         }
 
         for (o in cleanOrigins) {
-            if (requiredHosts.contains(o)) {
+            val normalizedOrigin = ExtensionHostPatternMatcher.normalizePattern(o)
+            if (requiredHosts.contains(normalizedOrigin)) {
                 onResult(
                     ExtensionPermissionResult.Error(
                         "CANNOT_REMOVE_REQUIRED",

@@ -17,7 +17,9 @@ import java.util.concurrent.ConcurrentHashMap
  * browser event -> persistent/listener gate -> queued event -> lifecycle policy ->
  * backend start -> native event dispatch -> queue completion.
  *
- * MV3 is Native-V8-only. MV2 remains owned by BackgroundScriptManager.
+ * MV3 prefers isolated Native V8 and automatically falls back to WebViewServiceWorkerBackend
+ * when Native V8 is unavailable (e.g., non-NDK builds without `.so` libraries).
+ * MV2 remains owned by BackgroundScriptManager.
  */
 class ServiceWorkerWakeController(
     private val serviceWorkerRegistry: ServiceWorkerRegistry,
@@ -335,6 +337,28 @@ class ServiceWorkerWakeController(
             return
         }
 
+        startWithBackend(
+            id = id,
+            ext = ext,
+            worker = worker,
+            generation = generation,
+            isPrivate = isPrivate,
+            backend = backend,
+            lock = lock,
+            fallbackAttempted = backend.getBackendType() == ServiceWorkerBackendType.WEBVIEW
+        )
+    }
+
+    private fun startWithBackend(
+        id: String,
+        ext: ParsedExtension,
+        worker: ServiceWorkerRegistration,
+        generation: Int,
+        isPrivate: Boolean,
+        backend: ServiceWorkerExecutionBackend,
+        lock: Any,
+        fallbackAttempted: Boolean
+    ) {
         scope.launch {
             val boot = if (backend.getBackendType() == ServiceWorkerBackendType.V8) {
                 ""
@@ -387,6 +411,38 @@ class ServiceWorkerWakeController(
                                     completeWorkerReady(id, true)
                                 } else {
                                     val failureReason = error ?: "worker startup failed"
+                                    val fallbackBackend = if (
+                                        !fallbackAttempted &&
+                                        backend.getBackendType() == ServiceWorkerBackendType.V8 &&
+                                        V8ServiceWorkerBackend.isNativeUnavailableFailure(failureReason)
+                                    ) {
+                                        if (V8ServiceWorkerBackend.isGlobalNativeUnavailableReason(failureReason)) {
+                                            backendSelector?.markNativeUnavailable(failureReason)
+                                        } else {
+                                            backendSelector?.activateFallbackForExtension(id, failureReason)
+                                        }
+                                    } else {
+                                        null
+                                    }
+
+                                    if (fallbackBackend != null) {
+                                        Log.w(
+                                            TAG,
+                                            "Native V8 unavailable for $id ($failureReason); starting WebView MV3 worker fallback on gen=$generation"
+                                        )
+                                        startWithBackend(
+                                            id = id,
+                                            ext = ext,
+                                            worker = worker,
+                                            generation = generation,
+                                            isPrivate = isPrivate,
+                                            backend = fallbackBackend,
+                                            lock = lock,
+                                            fallbackAttempted = true
+                                        )
+                                        return@synchronized
+                                    }
+
                                     val decision = lifecyclePolicy.handleRuntimeFailure(
                                         extensionId = id,
                                         generation = generation,
@@ -461,7 +517,11 @@ class ServiceWorkerWakeController(
                 return
             }
             val ext = extensionRegistry.getExtension(id) ?: return
-            val backend = selectBackend(ext)
+            val backend = if (ext.manifestVersion >= 3) {
+                backendSelector?.getActiveBackendForExtension(id) ?: selectBackend(ext)
+            } else {
+                selectBackend(ext)
+            }
             val generation = worker.workerGenerationId
             val event = worker.pendingEvents.firstOrNull() ?: run {
                 worker.lastActiveTimestamp = System.currentTimeMillis()

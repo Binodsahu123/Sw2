@@ -29,6 +29,7 @@ class ExtensionEngineImpl(
             field = value
             activeTabManager.delegate = value
             runCatching { v8Backend.updateBrowserDelegate(value) }
+            runCatching { webViewServiceWorkerBackend.updateBrowserDelegate(value) }
         }
 
     private val ioExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
@@ -407,7 +408,8 @@ class ExtensionEngineImpl(
     val postMessageBridge = PostMessageBridge()
 
     val v8Backend = V8ServiceWorkerBackend(context)
-    val backendSelector = ServiceWorkerBackendSelector(context, v8Backend)
+    val webViewServiceWorkerBackend = WebViewServiceWorkerBackend(context)
+    val backendSelector = ServiceWorkerBackendSelector(context, v8Backend, webViewServiceWorkerBackend)
 
     val swLifecycleEventStore = ServiceWorkerLifecycleEventStore(context)
     val swRegistry = ServiceWorkerRegistry(context, registry).also {
@@ -430,7 +432,8 @@ class ExtensionEngineImpl(
         executionBackend = v8Backend,
         v8Backend = v8Backend,
         extensionRegistry = registry,
-        lifecyclePolicy = mv3LifecyclePolicy
+        lifecyclePolicy = mv3LifecyclePolicy,
+        webViewFallbackBackend = webViewServiceWorkerBackend
     )
     val swLifecycleManager = ServiceWorkerLifecycleManager(
         serviceWorkerRegistry = swRegistry,
@@ -610,6 +613,29 @@ class ExtensionEngineImpl(
                     permissionManager.hasHostPermission(extId, ext.hostPermissions, ext.permissions, url)
             }
             backend.setOnWorkerCrashListener { extensionId, reason ->
+                handleServiceWorkerCrash(extensionId, reason)
+            }
+        }
+        webViewServiceWorkerBackend.let { fallback ->
+            fallback.setExtensionRegistry(registry)
+            fallback.setRuntimeBridgeProvider { webViewObj ->
+                createBridge(webViewObj as? WebView, contextTypeOverride = ExtensionContextType.SERVICE_WORKER)
+            }
+            fallback.setContextAwareRuntimeBridgeProvider { webViewObj, contextType ->
+                createBridge(webViewObj as? WebView, contextTypeOverride = contextType)
+            }
+            fallback.setExtensionBridgeProvider { webViewObj, extId, contextType ->
+                createBridge(webViewObj as? WebView, contextTypeOverride = contextType, ownExtensionId = extId)
+            }
+            fallback.setNetworkPermissionChecker { extId, url, isPrivate ->
+                val ext = registry.getExtension(extId) ?: return@setNetworkPermissionChecker false
+                if (!registry.isExtensionEnabled(extId)) return@setNetworkPermissionChecker false
+                if (isPrivate && !permissionManager.isAllowedInPrivate(extId)) return@setNetworkPermissionChecker false
+                url.startsWith("https://", ignoreCase = true) ||
+                    url.startsWith("http://", ignoreCase = true) ||
+                    permissionManager.hasHostPermission(extId, ext.hostPermissions, ext.permissions, url)
+            }
+            fallback.setOnWorkerCrashListener { extensionId, reason ->
                 handleServiceWorkerCrash(extensionId, reason)
             }
         }

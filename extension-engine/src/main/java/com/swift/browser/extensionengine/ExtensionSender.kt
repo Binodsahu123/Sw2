@@ -31,7 +31,8 @@ data class ExtensionSender(
     val privateSessionId: String? = null,
     val enabled: Boolean = true,
     val requiredPermission: String? = null,
-    val hostPermission: String? = null
+    val hostPermission: String? = null,
+    val hasUserGesture: Boolean = false
 ) {
     fun enrichWithExtension(ext: ParsedExtension): ExtensionSender {
         return copy(

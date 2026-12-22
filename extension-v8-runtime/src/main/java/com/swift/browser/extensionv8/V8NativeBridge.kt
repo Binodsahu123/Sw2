@@ -26,6 +26,8 @@ object V8NativeBridge {
     @Volatile
     private var failureThrowable: Throwable? = null
     @Volatile
+    private var missingNativeLibraries = false
+    @Volatile
     private var librariesLoadedAttempted = false
     @Volatile
     private var fullV8Verified = false
@@ -110,11 +112,12 @@ object V8NativeBridge {
         val nativeScriptPath = findNativeLibraryPath("NativeScript")
         if ((orionBridgePath == null || nativeScriptPath == null) && isAndroidDexClassLoader()) {
             state = V8BridgeState.FAILED
+            missingNativeLibraries = true
             val missing = buildList {
                 if (orionBridgePath == null) add("liborion_extension_v8.so")
                 if (nativeScriptPath == null) add("libNativeScript.so")
             }.joinToString(", ")
-            val reason = "Native V8 libraries ($missing) not packaged for device ABI ${supportedAbis.firstOrNull()}"
+            val reason = "NATIVE_V8_LIBS_MISSING: Native V8 libraries ($missing) not packaged for device ABI ${supportedAbis.firstOrNull()}"
             failureThrowable = UnsatisfiedLinkError(reason)
             failureReason = reason
             logE(TAG, "V8_LOAD_SKIPPED: $reason; Native V8 worker cannot start without both native libraries")
@@ -201,6 +204,18 @@ object V8NativeBridge {
     fun getV8FailureReason(): String? = failureReason
 
     fun getV8FailureThrowable(): Throwable? = failureThrowable
+
+    /**
+     * True when the APK does not bundle liborion_extension_v8.so / libNativeScript.so
+     * (e.g., non-NDK build). Restarting `:v8worker` cannot recover from this state.
+     */
+    fun isMissingNativeLibraries(): Boolean = missingNativeLibraries
+
+    /**
+     * True when V8 failed in a way that cannot be fixed by retrying in a fresh process.
+     */
+    fun isNonRetryableFailure(): Boolean =
+        missingNativeLibraries || state == V8BridgeState.ABI_INVALID
 
     @Synchronized
     fun initializeV8(): Boolean {
@@ -291,17 +306,31 @@ object V8NativeBridge {
         permissionsJson: String,
         hostPatternsJson: String,
         manifestJson: String,
-        messagesJson: String
+        messagesJson: String,
+        blockedHostPatternsJson: String = "[]",
+        blockedPermissionsJson: String = "[]"
     ) {
         if (extensionId.isBlank() || !isLoaded()) return
         runCatching {
-            nativeConfigureExtensionPolicy(
-                extensionId.trim(),
-                permissionsJson,
-                hostPatternsJson,
-                manifestJson,
-                messagesJson
-            )
+            try {
+                nativeConfigureExtensionPolicyWithBlocks(
+                    extensionId.trim(),
+                    permissionsJson,
+                    hostPatternsJson,
+                    manifestJson,
+                    messagesJson,
+                    blockedHostPatternsJson,
+                    blockedPermissionsJson
+                )
+            } catch (_: UnsatisfiedLinkError) {
+                nativeConfigureExtensionPolicy(
+                    extensionId.trim(),
+                    permissionsJson,
+                    hostPatternsJson,
+                    manifestJson,
+                    messagesJson
+                )
+            }
         }
     }
 
@@ -310,17 +339,31 @@ object V8NativeBridge {
         permissionsJson: String,
         hostPatternsJson: String,
         allowedInPrivate: Boolean = false,
-        allowedFileSchemeAccess: Boolean = false
+        allowedFileSchemeAccess: Boolean = false,
+        blockedHostPatternsJson: String = "[]",
+        blockedPermissionsJson: String = "[]"
     ) {
         if (extensionId.isBlank() || !isLoaded()) return
         runCatching {
-            nativeUpdateExtensionPermissions(
-                extensionId.trim(),
-                permissionsJson,
-                hostPatternsJson,
-                allowedInPrivate,
-                allowedFileSchemeAccess
-            )
+            try {
+                nativeUpdateExtensionPermissionsWithBlocks(
+                    extensionId.trim(),
+                    permissionsJson,
+                    hostPatternsJson,
+                    allowedInPrivate,
+                    allowedFileSchemeAccess,
+                    blockedHostPatternsJson,
+                    blockedPermissionsJson
+                )
+            } catch (_: UnsatisfiedLinkError) {
+                nativeUpdateExtensionPermissions(
+                    extensionId.trim(),
+                    permissionsJson,
+                    hostPatternsJson,
+                    allowedInPrivate,
+                    allowedFileSchemeAccess
+                )
+            }
         }
     }
 
@@ -629,12 +672,30 @@ object V8NativeBridge {
         manifestJson: String,
         messagesJson: String
     )
+    external fun nativeConfigureExtensionPolicyWithBlocks(
+        extensionId: String,
+        permissionsJson: String,
+        hostPatternsJson: String,
+        manifestJson: String,
+        messagesJson: String,
+        blockedHostPatternsJson: String,
+        blockedPermissionsJson: String
+    )
     external fun nativeUpdateExtensionPermissions(
         extensionId: String,
         permissionsJson: String,
         hostPatternsJson: String,
         allowedInPrivate: Boolean,
         allowedFileSchemeAccess: Boolean
+    )
+    external fun nativeUpdateExtensionPermissionsWithBlocks(
+        extensionId: String,
+        permissionsJson: String,
+        hostPatternsJson: String,
+        allowedInPrivate: Boolean,
+        allowedFileSchemeAccess: Boolean,
+        blockedHostPatternsJson: String,
+        blockedPermissionsJson: String
     )
     external fun nativeClearExtensionPolicy(extensionId: String)
 }

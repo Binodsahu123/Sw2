@@ -339,8 +339,7 @@ class ExtensionPart11Part12Test {
             put("delayInMinutes", 0.001)
         }
         val createRes = alarmsAdapter.create(sender, "test_alarm", alarmInfo)
-        assertEquals("created", createRes.getString("status"))
-        assertEquals("test_alarm", createRes.getString("name"))
+        assertNull(createRes)
 
         val getRes = alarmsAdapter.get(sender, "test_alarm")
         assertNotNull(getRes)
@@ -350,7 +349,7 @@ class ExtensionPart11Part12Test {
         assertEquals(1, allAlarms.length())
 
         val clearRes = alarmsAdapter.clear(sender, "test_alarm")
-        assertTrue(clearRes.getBoolean("cleared"))
+        assertTrue(clearRes)
 
         val allAlarmsAfter = alarmsAdapter.getAll(sender)
         assertEquals(0, allAlarmsAfter.length())

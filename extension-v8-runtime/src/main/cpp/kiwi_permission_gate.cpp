@@ -382,7 +382,9 @@ void KiwiPermissionGate::ConfigureExtension(const std::string& extensionId,
                                             const std::string& manifestJson,
                                             const std::string& messagesJson,
                                             bool allowedInPrivate,
-                                            bool allowedFileSchemeAccess) {
+                                            bool allowedFileSchemeAccess,
+                                            const std::string& blockedHostPatternsJson,
+                                            const std::string& blockedPermissionsJson) {
     const std::string normId = NormalizeId(extensionId);
     if (normId.empty()) return;
 
@@ -403,6 +405,18 @@ void KiwiPermissionGate::ConfigureExtension(const std::string& extensionId,
         policy.hostPatterns.push_back(h);
     }
 
+    const auto blockedHosts = ParseJsonStringArray(blockedHostPatternsJson);
+    for (const auto& bh : blockedHosts) {
+        if (policy.blockedHostPatterns.size() >= kMaxHostPatternsPerExtension) break;
+        policy.blockedHostPatterns.push_back(bh);
+    }
+
+    const auto blockedPerms = ParseJsonStringArray(blockedPermissionsJson);
+    for (const auto& bp : blockedPerms) {
+        if (policy.blockedPermissions.size() >= kMaxPermissionsPerExtension) break;
+        policy.blockedPermissions.insert(ToLowerAscii(bp));
+    }
+
     if (!manifestJson.empty() && manifestJson.size() <= kMaxManifestJsonBytes) {
         policy.manifestJson = manifestJson;
     }
@@ -420,7 +434,9 @@ void KiwiPermissionGate::UpdatePermissions(const std::string& extensionId,
                                            const std::string& permissionsJson,
                                            const std::string& hostPatternsJson,
                                            bool allowedInPrivate,
-                                           bool allowedFileSchemeAccess) {
+                                           bool allowedFileSchemeAccess,
+                                           const std::string& blockedHostPatternsJson,
+                                           const std::string& blockedPermissionsJson) {
     const std::string normId = NormalizeId(extensionId);
     if (normId.empty()) return;
 
@@ -438,6 +454,20 @@ void KiwiPermissionGate::UpdatePermissions(const std::string& extensionId,
         nextHosts.push_back(h);
     }
 
+    std::vector<std::string> nextBlockedHosts;
+    const auto blockedHosts = ParseJsonStringArray(blockedHostPatternsJson);
+    for (const auto& bh : blockedHosts) {
+        if (nextBlockedHosts.size() >= kMaxHostPatternsPerExtension) break;
+        nextBlockedHosts.push_back(bh);
+    }
+
+    std::unordered_set<std::string> nextBlockedPerms;
+    const auto blockedPerms = ParseJsonStringArray(blockedPermissionsJson);
+    for (const auto& bp : blockedPerms) {
+        if (nextBlockedPerms.size() >= kMaxPermissionsPerExtension) break;
+        nextBlockedPerms.insert(ToLowerAscii(bp));
+    }
+
     std::lock_guard<std::mutex> lock(m_mutex);
     ExtensionPolicy& policy = m_policies[normId];
     policy.configured = true;
@@ -445,6 +475,8 @@ void KiwiPermissionGate::UpdatePermissions(const std::string& extensionId,
     policy.allowedFileSchemeAccess = allowedFileSchemeAccess;
     policy.permissions = std::move(nextPerms);
     policy.hostPatterns = std::move(nextHosts);
+    policy.blockedHostPatterns = std::move(nextBlockedHosts);
+    policy.blockedPermissions = std::move(nextBlockedPerms);
 }
 
 void KiwiPermissionGate::RemoveExtension(const std::string& extensionId) {
@@ -488,14 +520,10 @@ bool KiwiPermissionGate::CheckApiCall(const std::string& extensionId,
     const std::string normId = NormalizeId(extensionId);
     const std::string apiLower = ToLowerAscii(apiName);
 
-    // Internal runtime & callback plumbing APIs are always allowed.
-    if (apiLower.rfind("runtime.", 0) == 0 ||
-        apiLower.rfind("extension.", 0) == 0 ||
+    // Internal callback plumbing APIs are always allowed.
+    if (apiLower.rfind("extension.", 0) == 0 ||
         apiLower.rfind("i18n.", 0) == 0 ||
         apiLower.rfind("permissions.", 0) == 0 ||
-        apiLower.rfind("action.", 0) == 0 ||
-        apiLower.rfind("browseraction.", 0) == 0 ||
-        apiLower.rfind("pageaction.", 0) == 0 ||
         apiLower.rfind("port.", 0) == 0 ||
         apiLower.rfind("events.", 0) == 0 ||
         apiLower.rfind("eventsubscription.", 0) == 0 ||
@@ -503,20 +531,74 @@ bool KiwiPermissionGate::CheckApiCall(const std::string& extensionId,
         return true;
     }
 
+    const size_t dot = apiLower.find('.');
+    const std::string ns = (dot == std::string::npos) ? apiLower : apiLower.substr(0, dot);
+    const bool isImplicitRuntimeOrAction =
+        (ns == "runtime" || ns == "action" || ns == "browseraction" || ns == "pageaction");
+    const bool isImplicitStorageOrTabs =
+        (ns == "storage" || ns == "tabs" || ns == "activetab");
+
     const auto requiredAny = RequiredPermissionsForApi(apiLower);
-    if (requiredAny.empty()) {
-        return true;
-    }
 
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_policies.find(normId);
     if (it == m_policies.end() || !it->second.configured) {
-        // Policy not pushed yet (e.g., standalone unit test): defer to host router.
+        if (isImplicitRuntimeOrAction || requiredAny.empty()) {
+            return true;
+        }
+        // Fail closed for sensitive APIs until the host pushes an explicit policy.
+        if (apiLower.rfind("proxy.", 0) == 0 ||
+            apiLower.rfind("webrequest.", 0) == 0 ||
+            apiLower.rfind("declarativenetrequest.", 0) == 0 ||
+            apiLower.rfind("cookies.", 0) == 0 ||
+            apiLower.rfind("privacy.", 0) == 0 ||
+            apiLower.rfind("vpnprovider.", 0) == 0 ||
+            apiLower.rfind("debugger.", 0) == 0) {
+            outDenialReason = "Extension permission policy not configured for chrome." + apiName;
+            return false;
+        }
+        // Policy not pushed yet for non-sensitive APIs (e.g., standalone unit test): defer to host router.
         return true;
     }
 
+    const auto& blocked = it->second.blockedPermissions;
     const auto& granted = it->second.permissions;
+
+    // Enforce explicit user BLOCK overrides first (including implicit runtime/action/sidepanel/storage/tabs/activeTab).
+    if (ns == "runtime" && blocked.find("runtime") != blocked.end()) {
+        outDenialReason = "Permission 'runtime' is blocked by user for chrome." + apiName;
+        return false;
+    }
+    if ((ns == "action" || ns == "browseraction" || ns == "pageaction") &&
+        blocked.find("action") != blocked.end()) {
+        outDenialReason = "Permission 'action' is blocked by user for chrome." + apiName;
+        return false;
+    }
+    if (ns == "sidepanel" &&
+        (blocked.find("sidepanel") != blocked.end() || blocked.find("side_panel") != blocked.end())) {
+        outDenialReason = "Permission 'sidePanel' is blocked by user for chrome." + apiName;
+        return false;
+    }
+    if (isImplicitStorageOrTabs) {
+        if (blocked.find(ns) != blocked.end()) {
+            outDenialReason = "Permission '" + ns + "' is blocked by user for chrome." + apiName;
+            return false;
+        }
+        // Option B parity with ExtensionPermissionAdapter.hasApiPermission:
+        // storage/tabs/activeTab are implicitly allowed unless explicitly blocked by the user.
+        return true;
+    }
+    if (isImplicitRuntimeOrAction) {
+        return true;
+    }
+    if (requiredAny.empty()) {
+        return true;
+    }
+
     for (const auto& req : requiredAny) {
+        if (blocked.find(req) != blocked.end()) {
+            continue;
+        }
         if (granted.find(req) != granted.end()) {
             return true;
         }
@@ -639,6 +721,10 @@ bool KiwiPermissionGate::HasHostPermission(const std::string& extensionId,
     auto it = m_policies.find(normId);
     if (it == m_policies.end() || !it->second.configured) return false;
     if (isFileUrl && !it->second.allowedFileSchemeAccess) return false;
+
+    for (const auto& blockedPat : it->second.blockedHostPatterns) {
+        if (MatchesHostPattern(blockedPat, url)) return false;
+    }
 
     for (const auto& pat : it->second.hostPatterns) {
         if (MatchesHostPattern(pat, url)) return true;

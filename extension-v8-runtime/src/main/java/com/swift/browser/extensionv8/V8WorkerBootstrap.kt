@@ -57,6 +57,132 @@ object V8WorkerBootstrap {
                         };
                     }
 
+                    // Fallback RegExp wrapper for ICU-less V8 builds where new RegExp("\\p{...}", "u")
+                    // throws "Invalid property name". Zero overhead when native RegExp succeeds.
+                    if (typeof global.RegExp === 'function' && !global.RegExp.__orionUnicodePatched) {
+                        var __OrigRegExp = global.RegExp;
+                        var __unicodePropRanges = {
+                            extended_pictographic: '\\u{1F000}-\\u{1FAFF}\\u{2600}-\\u{27BF}\\u{2300}-\\u{23FF}\\u{2B00}-\\u{2BFF}\\u{FE0F}\\u{203C}\\u{2049}\\u{2122}\\u{2139}\\u{2194}-\\u{21AA}\\u{2934}\\u{2935}\\u{3030}\\u{303D}\\u{3297}\\u{3299}',
+                            extpict: '\\u{1F000}-\\u{1FAFF}\\u{2600}-\\u{27BF}\\u{2300}-\\u{23FF}\\u{2B00}-\\u{2BFF}\\u{FE0F}\\u{203C}\\u{2049}\\u{2122}\\u{2139}\\u{2194}-\\u{21AA}\\u{2934}\\u{2935}\\u{3030}\\u{303D}\\u{3297}\\u{3299}',
+                            emoji: '\\u{1F000}-\\u{1FAFF}\\u{2600}-\\u{27BF}\\u{2300}-\\u{23FF}\\u{2B00}-\\u{2BFF}\\u{FE0F}\\u{203C}\\u{2049}\\u{2122}\\u{2139}\\u{2194}-\\u{21AA}\\u{2934}\\u{2935}\\u{3030}\\u{303D}\\u{3297}\\u{3299}',
+                            emoji_presentation: '\\u{1F000}-\\u{1FAFF}\\u{2600}-\\u{27BF}\\u{2300}-\\u{23FF}\\u{2B00}-\\u{2BFF}\\u{FE0F}',
+                            epres: '\\u{1F000}-\\u{1FAFF}\\u{2600}-\\u{27BF}\\u{2300}-\\u{23FF}\\u{2B00}-\\u{2BFF}\\u{FE0F}',
+                            emoji_modifier: '\\u{1F3FB}-\\u{1F3FF}',
+                            emod: '\\u{1F3FB}-\\u{1F3FF}',
+                            emoji_modifier_base: '\\u{1F000}-\\u{1FAFF}\\u{2600}-\\u{27BF}',
+                            ebase: '\\u{1F000}-\\u{1FAFF}\\u{2600}-\\u{27BF}',
+                            emoji_component: '\\u{1F3FB}-\\u{1F3FF}\\u{200D}\\u{FE0F}\\u{20E3}',
+                            ecomp: '\\u{1F3FB}-\\u{1F3FF}\\u{200D}\\u{FE0F}\\u{20E3}',
+                            l: 'A-Za-z\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF\\u0530-\\u058F\\u0590-\\u05FF\\u0600-\\u06FF\\u0900-\\u097F\\u3040-\\u30FF\\u3400-\\u9FFF\\uAC00-\\uD7AF',
+                            letter: 'A-Za-z\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF\\u0530-\\u058F\\u0590-\\u05FF\\u0600-\\u06FF\\u0900-\\u097F\\u3040-\\u30FF\\u3400-\\u9FFF\\uAC00-\\uD7AF',
+                            alphabetic: 'A-Za-z\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF\\u0530-\\u058F\\u0590-\\u05FF\\u0600-\\u06FF\\u0900-\\u097F\\u3040-\\u30FF\\u3400-\\u9FFF\\uAC00-\\uD7AF',
+                            alpha: 'A-Za-z\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF\\u0530-\\u058F\\u0590-\\u05FF\\u0600-\\u06FF\\u0900-\\u097F\\u3040-\\u30FF\\u3400-\\u9FFF\\uAC00-\\uD7AF',
+                            id_start: 'A-Za-z\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF\\u0530-\\u058F\\u0590-\\u05FF\\u0600-\\u06FF\\u0900-\\u097F\\u3040-\\u30FF\\u3400-\\u9FFF\\uAC00-\\uD7AF',
+                            xid_start: 'A-Za-z\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF\\u0530-\\u058F\\u0590-\\u05FF\\u0600-\\u06FF\\u0900-\\u097F\\u3040-\\u30FF\\u3400-\\u9FFF\\uAC00-\\uD7AF',
+                            id_continue: 'A-Za-z0-9_\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF\\u0590-\\u05FF\\u0600-\\u06FF\\u0900-\\u097F\\u3040-\\u30FF\\u3400-\\u9FFF\\uAC00-\\uD7AF',
+                            xid_continue: 'A-Za-z0-9_\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF\\u0590-\\u05FF\\u0600-\\u06FF\\u0900-\\u097F\\u3040-\\u30FF\\u3400-\\u9FFF\\uAC00-\\uD7AF',
+                            ll: 'a-z\\u00DF-\\u00F6\\u00F8-\\u00FF',
+                            lowercase_letter: 'a-z\\u00DF-\\u00F6\\u00F8-\\u00FF',
+                            lu: 'A-Z\\u00C0-\\u00D6\\u00D8-\\u00DE',
+                            uppercase_letter: 'A-Z\\u00C0-\\u00D6\\u00D8-\\u00DE',
+                            n: '0-9\\u00B2\\u00B3\\u00B9\\u00BC-\\u00BE\\u0660-\\u0669\\u0966-\\u096F',
+                            nd: '0-9',
+                            decimal_number: '0-9',
+                            digit: '0-9',
+                            number: '0-9\\u00B2\\u00B3\\u00B9\\u00BC-\\u00BE\\u0660-\\u0669\\u0966-\\u096F',
+                            z: ' \\t\\r\\n\\f\\v\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000',
+                            zs: ' \\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000',
+                            white_space: ' \\t\\r\\n\\f\\v\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000',
+                            wspace: ' \\t\\r\\n\\f\\v\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000',
+                            space: ' \\t\\r\\n\\f\\v\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000',
+                            p: '\\x21-\\x23\\x25-\\x2A\\x2C-\\x2F\\x3A\\x3B\\x3F\\x40\\x5B-\\x5D\\x5F\\x7B\\x7D\\u00A1\\u00A7\\u00AB\\u00B6\\u00B7\\u00BB\\u00BF\\u2010-\\u2027\\u2030-\\u205E',
+                            punctuation: '\\x21-\\x23\\x25-\\x2A\\x2C-\\x2F\\x3A\\x3B\\x3F\\x40\\x5B-\\x5D\\x5F\\x7B\\x7D\\u00A1\\u00A7\\u00AB\\u00B6\\u00B7\\u00BB\\u00BF\\u2010-\\u2027\\u2030-\\u205E',
+                            punct: '\\x21-\\x23\\x25-\\x2A\\x2C-\\x2F\\x3A\\x3B\\x3F\\x40\\x5B-\\x5D\\x5F\\x7B\\x7D\\u00A1\\u00A7\\u00AB\\u00B6\\u00B7\\u00BB\\u00BF\\u2010-\\u2027\\u2030-\\u205E',
+                            s: '\\x24\\x2B\\x3C-\\x3E\\x5E\\x60\\x7C\\x7E\\u00A2-\\u00A6\\u00A8\\u00A9\\u00AC\\u00AE-\\u00B1\\u00B4\\u00B8\\u00D7\\u00F7\\u20A0-\\u20CF\\u2100-\\u214F\\u2190-\\u21FF\\u2200-\\u22FF\\u2300-\\u23FF\\u2500-\\u27BF\\u2B00-\\u2BFF\\u{1F000}-\\u{1FAFF}',
+                            symbol: '\\x24\\x2B\\x3C-\\x3E\\x5E\\x60\\x7C\\x7E\\u00A2-\\u00A6\\u00A8\\u00A9\\u00AC\\u00AE-\\u00B1\\u00B4\\u00B8\\u00D7\\u00F7\\u20A0-\\u20CF\\u2100-\\u214F\\u2190-\\u21FF\\u2200-\\u22FF\\u2300-\\u23FF\\u2500-\\u27BF\\u2B00-\\u2BFF\\u{1F000}-\\u{1FAFF}',
+                            m: '\\u0300-\\u036F\\u0483-\\u0489\\u0591-\\u05BD\\u064B-\\u065F\\u0900-\\u0903\\u093A-\\u094F\\u20D0-\\u20FF\\uFE00-\\uFE0F',
+                            mark: '\\u0300-\\u036F\\u0483-\\u0489\\u0591-\\u05BD\\u064B-\\u065F\\u0900-\\u0903\\u093A-\\u094F\\u20D0-\\u20FF\\uFE00-\\uFE0F',
+                            c: '\\x00-\\x1F\\x7F-\\x9F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF',
+                            cc: '\\x00-\\x1F\\x7F-\\x9F',
+                            cf: '\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF',
+                            control: '\\x00-\\x1F\\x7F-\\x9F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF',
+                            format: '\\x00-\\x1F\\x7F-\\x9F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF',
+                            han: '\\u3400-\\u4DBF\\u4E00-\\u9FFF\\u{20000}-\\u{2A6DF}',
+                            hani: '\\u3400-\\u4DBF\\u4E00-\\u9FFF\\u{20000}-\\u{2A6DF}',
+                            hiragana: '\\u3040-\\u309F',
+                            hira: '\\u3040-\\u309F',
+                            katakana: '\\u30A0-\\u30FF',
+                            kana: '\\u30A0-\\u30FF',
+                            cyrillic: '\\u0400-\\u04FF',
+                            cyrl: '\\u0400-\\u04FF',
+                            arabic: '\\u0600-\\u06FF',
+                            arab: '\\u0600-\\u06FF',
+                            devanagari: '\\u0900-\\u097F',
+                            deva: '\\u0900-\\u097F',
+                            latin: 'A-Za-z\\u00C0-\\u024F',
+                            latn: 'A-Za-z\\u00C0-\\u024F',
+                            ascii: '\\x00-\\x7F',
+                            ascii_hex_digit: '0-9A-Fa-f',
+                            hex_digit: '0-9A-Fa-f',
+                            any: '\\x00-\\u{10FFFF}'
+                        };
+                        function __sanitizeUnicodePropPattern(src) {
+                            var out = '';
+                            var inClass = false;
+                            for (var i = 0; i < src.length; i++) {
+                                var ch = src.charAt(i);
+                                if (ch !== '\\') {
+                                    if (ch === '[') inClass = true;
+                                    else if (ch === ']') inClass = false;
+                                    out += ch;
+                                    continue;
+                                }
+                                var next = src.charAt(i + 1);
+                                if ((next === 'p' || next === 'P') && src.charAt(i + 2) === '{') {
+                                    var end = src.indexOf('}', i + 3);
+                                    if (end !== -1 && end - (i + 3) <= 64) {
+                                        var raw = src.slice(i + 3, end).trim().toLowerCase();
+                                        var eq = raw.indexOf('=');
+                                        if (eq !== -1) raw = raw.slice(eq + 1).trim();
+                                        var range = __unicodePropRanges[raw] || '';
+                                        var neg = next === 'P';
+                                        if (!range) {
+                                            out += inClass ? '' : (neg ? '[\\s\\S]' : '[^\\s\\S]');
+                                        } else if (inClass) {
+                                            out += neg ? '' : range;
+                                        } else {
+                                            out += (neg ? '[^' : '[') + range + ']';
+                                        }
+                                        i = end;
+                                        continue;
+                                    }
+                                }
+                                out += ch + next;
+                                i++;
+                            }
+                            return out;
+                        }
+                        var __PatchedRegExp = function RegExp(pattern, flags) {
+                            try {
+                                return flags === undefined ? new __OrigRegExp(pattern) : new __OrigRegExp(pattern, flags);
+                            } catch (err) {
+                                var msg = err && err.message ? String(err.message) : '';
+                                if (typeof pattern === 'string' &&
+                                    (msg.indexOf('Invalid property name') !== -1 || msg.indexOf('Invalid Unicode property') !== -1)) {
+                                    var sanitized = __sanitizeUnicodePropPattern(pattern);
+                                    if (sanitized !== pattern) {
+                                        return flags === undefined ? new __OrigRegExp(sanitized) : new __OrigRegExp(sanitized, flags);
+                                    }
+                                }
+                                throw err;
+                            }
+                        };
+                        __PatchedRegExp.prototype = __OrigRegExp.prototype;
+                        try { Object.setPrototypeOf(__PatchedRegExp, __OrigRegExp); } catch (_) {}
+                        __PatchedRegExp.__orionUnicodePatched = true;
+                        global.RegExp = __PatchedRegExp;
+                    }
+
                     function __safeStringify(val) {
                         var seen = [];
                         return JSON.stringify(val, function(k, v) {

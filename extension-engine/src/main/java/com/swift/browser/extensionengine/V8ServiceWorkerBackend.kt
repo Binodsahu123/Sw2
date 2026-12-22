@@ -52,6 +52,34 @@ class V8ServiceWorkerBackend(
             }
             return !fp.isNullOrBlank() && !fp.equals("robolectric", ignoreCase = true)
         }
+
+        /**
+         * Returns true when a V8 startup failure indicates the native runtime itself is
+         * unavailable (missing `.so` libs, unsupported ABI, bind failure, or init failure)
+         * rather than a bug inside the extension's JavaScript.
+         */
+        fun isNativeUnavailableFailure(reason: String?): Boolean {
+            val r = reason.orEmpty()
+            return r.contains("NATIVE_V8_LIBS_MISSING", ignoreCase = true) ||
+                r.contains("NATIVE_V8_ABI_INVALID", ignoreCase = true) ||
+                r.contains("NATIVE_V8_FAILED", ignoreCase = true) ||
+                r.contains("NATIVE_V8_BIND_FAILED", ignoreCase = true) ||
+                r.contains("Isolated :v8worker unavailable", ignoreCase = true) ||
+                r.contains("Unable to bind isolated :v8worker", ignoreCase = true) ||
+                r.contains("No usable Native V8 runtime available", ignoreCase = true) ||
+                r.contains("Native V8 libraries", ignoreCase = true) ||
+                r.contains("not packaged", ignoreCase = true) ||
+                r.contains("Invalid property name", ignoreCase = true) ||
+                r.contains("Invalid Unicode property", ignoreCase = true)
+        }
+
+        fun isGlobalNativeUnavailableReason(reason: String?): Boolean {
+            val r = reason.orEmpty()
+            return r.contains("NATIVE_V8_LIBS_MISSING", ignoreCase = true) ||
+                r.contains("NATIVE_V8_ABI_INVALID", ignoreCase = true) ||
+                r.contains("not packaged", ignoreCase = true) ||
+                r.contains("Native V8 libraries", ignoreCase = true)
+        }
     }
 
     @Volatile
@@ -172,6 +200,15 @@ class V8ServiceWorkerBackend(
         }
     }
 
+    fun getRemoteBackendStatus(): String =
+        if (useIsolatedWorkerProcess && isRuntimeInstantiated()) {
+            remoteClientHolder.backendStatus()
+        } else if (isRuntimeInstantiated()) {
+            v8Runtime.backendStatus()
+        } else {
+            "NATIVE_V8_STANDBY"
+        }
+
     fun isRuntimeInstantiated(): Boolean = runtimeInstantiated
 
     fun clearQuarantine(extensionId: String) {
@@ -213,6 +250,8 @@ class V8ServiceWorkerBackend(
 
     /** Optional hook for telemetry and Robolectric tests verifying live C++ permission pushes. */
     var onPermissionsSyncedToV8: ((String, List<String>, List<String>, Boolean, Boolean) -> Unit)? = null
+    /** Optional hook for verifying live C++ blocked host pattern & API permission pushes. */
+    var onBlockedPolicySyncedToV8: ((String, List<String>, List<String>) -> Unit)? = null
 
     var messageRouter: ExtensionMessageRouter? = null
     var messageBus: MessageBus? = null
@@ -254,8 +293,12 @@ class V8ServiceWorkerBackend(
         val effective = adapter.getAll(cleanId, isPrivate)
         val allowedInPrivate = adapter.isAllowedInPrivate(cleanId)
         val allowedFileScheme = adapter.isAllowedFileSchemeAccess(cleanId)
+        val blockedHosts = adapter.getBlockedHostPatterns(cleanId, isPrivate)
+        val blockedPerms = adapter.getBlockedApiPermissions(cleanId, isPrivate)
         val permsJson = JSONArray(effective.permissions).toString()
         val hostsJson = JSONArray(effective.origins).toString()
+        val blockedHostsJson = JSONArray(blockedHosts).toString()
+        val blockedPermsJson = JSONArray(blockedPerms).toString()
 
         if (useIsolatedWorkerProcess) {
             if (isRuntimeInstantiated()) {
@@ -264,7 +307,9 @@ class V8ServiceWorkerBackend(
                     permissionsJson = permsJson,
                     hostPatternsJson = hostsJson,
                     allowedInPrivate = allowedInPrivate,
-                    allowedFileSchemeAccess = allowedFileScheme
+                    allowedFileSchemeAccess = allowedFileScheme,
+                    blockedHostPatternsJson = blockedHostsJson,
+                    blockedPermissionsJson = blockedPermsJson
                 )
             }
         } else {
@@ -273,7 +318,9 @@ class V8ServiceWorkerBackend(
                 permissionsJson = permsJson,
                 hostPatternsJson = hostsJson,
                 allowedInPrivate = allowedInPrivate,
-                allowedFileSchemeAccess = allowedFileScheme
+                allowedFileSchemeAccess = allowedFileScheme,
+                blockedHostPatternsJson = blockedHostsJson,
+                blockedPermissionsJson = blockedPermsJson
             )
         }
         runCatching {
@@ -283,6 +330,13 @@ class V8ServiceWorkerBackend(
                 effective.origins,
                 allowedInPrivate,
                 allowedFileScheme
+            )
+        }
+        runCatching {
+            onBlockedPolicySyncedToV8?.invoke(
+                cleanId,
+                blockedHosts,
+                blockedPerms
             )
         }
     }
@@ -491,9 +545,12 @@ class V8ServiceWorkerBackend(
                         return@launch
                     }
                     if (!remote.ensureReady()) {
+                        val detailed = remote.getLastFailureReason()
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "Isolated :v8worker unavailable (${remote.backendStatus()})"
                         failV8Startup(
                             extensionId = extensionId,
-                            reason = "Isolated :v8worker unavailable (${remote.backendStatus()})",
+                            reason = detailed,
                             onStartupResult = onStartupResult
                         )
                         return@launch
@@ -534,19 +591,29 @@ class V8ServiceWorkerBackend(
                     val (effectivePerms, effectiveHosts, accessFlags) = resolveEffectivePolicy(parsedExtension, isPrivate)
                     val permissionsJson = JSONArray(effectivePerms).toString()
                     val hostPatternsJson = JSONArray(effectiveHosts).toString()
+                    val blockedHostsJson = JSONArray(
+                        permissionAdapter?.getBlockedHostPatterns(extensionId, isPrivate).orEmpty()
+                    ).toString()
+                    val blockedPermsJson = JSONArray(
+                        permissionAdapter?.getBlockedApiPermissions(extensionId, isPrivate).orEmpty()
+                    ).toString()
                     remote.configureExtensionPolicy(
                         extensionId = extensionId,
                         permissionsJson = permissionsJson,
                         hostPatternsJson = hostPatternsJson,
                         manifestJson = parsedExtension.manifestJson,
-                        messagesJson = messagesJson
+                        messagesJson = messagesJson,
+                        blockedHostPatternsJson = blockedHostsJson,
+                        blockedPermissionsJson = blockedPermsJson
                     )
                     remote.updateExtensionPermissions(
                         extensionId = extensionId,
                         permissionsJson = permissionsJson,
                         hostPatternsJson = hostPatternsJson,
                         allowedInPrivate = accessFlags.first,
-                        allowedFileSchemeAccess = accessFlags.second
+                        allowedFileSchemeAccess = accessFlags.second,
+                        blockedHostPatternsJson = blockedHostsJson,
+                        blockedPermissionsJson = blockedPermsJson
                     )
 
                     Log.i(TAG, "V8_WORKER_START: Launching isolated :v8worker isolate for extension $extensionId (gen=$generationId)")
@@ -646,19 +713,29 @@ class V8ServiceWorkerBackend(
             val (effectivePerms, effectiveHosts, accessFlags) = resolveEffectivePolicy(parsedExtension, isPrivate)
             val permissionsJson = JSONArray(effectivePerms).toString()
             val hostPatternsJson = JSONArray(effectiveHosts).toString()
+            val blockedHostsJson = JSONArray(
+                permissionAdapter?.getBlockedHostPatterns(extensionId, isPrivate).orEmpty()
+            ).toString()
+            val blockedPermsJson = JSONArray(
+                permissionAdapter?.getBlockedApiPermissions(extensionId, isPrivate).orEmpty()
+            ).toString()
             V8NativeBridge.configureExtensionPolicy(
                 extensionId = extensionId,
                 permissionsJson = permissionsJson,
                 hostPatternsJson = hostPatternsJson,
                 manifestJson = parsedExtension.manifestJson,
-                messagesJson = messagesJson
+                messagesJson = messagesJson,
+                blockedHostPatternsJson = blockedHostsJson,
+                blockedPermissionsJson = blockedPermsJson
             )
             V8NativeBridge.updateExtensionPermissions(
                 extensionId = extensionId,
                 permissionsJson = permissionsJson,
                 hostPatternsJson = hostPatternsJson,
                 allowedInPrivate = accessFlags.first,
-                allowedFileSchemeAccess = accessFlags.second
+                allowedFileSchemeAccess = accessFlags.second,
+                blockedHostPatternsJson = blockedHostsJson,
+                blockedPermissionsJson = blockedPermsJson
             )
             v8Runtime.workerManager.startWorker(
                 extensionId = extensionId,

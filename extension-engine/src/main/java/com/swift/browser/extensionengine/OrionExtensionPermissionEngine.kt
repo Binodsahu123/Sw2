@@ -3,6 +3,7 @@ package com.swift.browser.extensionengine
 import android.content.Context
 import android.Manifest
 import com.swift.browser.permissionengine.AndroidRuntimePermissionManager
+import com.swift.browser.permissionengine.ExtensionHostPatternMatcher
 
 data class ExtensionPermissionInfo(
     val name: String,
@@ -122,44 +123,6 @@ object SwiftExtensionPermissionEngine {
     }
 
     fun matchesPattern(pattern: String, url: String): Boolean {
-        val p = pattern.trim()
-        if (p == "<all_urls>" || p == "*://*/*" || p == "*://*" || p == "*" || p == "http://*/*" || p == "https://*/*") {
-            return true
-        }
-        return try {
-            val glob = p
-            var cleanGlob = glob
-            val schemeRegex = when {
-                cleanGlob.startsWith("*://") -> {
-                    cleanGlob = cleanGlob.substring(4)
-                    "https?://"
-                }
-                cleanGlob.startsWith("http://") -> {
-                    cleanGlob = cleanGlob.substring(7)
-                    "http://"
-                }
-                cleanGlob.startsWith("https://") -> {
-                    cleanGlob = cleanGlob.substring(8)
-                    "https://"
-                }
-                else -> "https?://"
-            }
-            val parts = cleanGlob.split("/", limit = 2)
-            var host = parts[0]
-            val path = if (parts.size > 1) parts[1] else "*"
-            
-            val escapedHost = if (host.startsWith("*.")) {
-                val domain = host.substring(2).replace(".", "\\.")
-                "(.*\\.)?$domain"
-            } else {
-                host.replace(".", "\\.").replace("*", ".*")
-            }
-            val escapedPath = path.replace(".", "\\.").replace("*", ".*").replace("?", "\\?")
-            val fullRegex = "^$schemeRegex$escapedHost/$escapedPath$"
-            val compiled = java.util.regex.Pattern.compile(fullRegex, java.util.regex.Pattern.CASE_INSENSITIVE)
-            compiled.matcher(url).matches()
-        } catch (e: Exception) {
-            false
-        }
+        return ExtensionHostPatternMatcher.matches(pattern, url)
     }
 }

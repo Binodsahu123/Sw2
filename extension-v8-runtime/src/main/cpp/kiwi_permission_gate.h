@@ -31,18 +31,23 @@ public:
                             const std::string& manifestJson,
                             const std::string& messagesJson,
                             bool allowedInPrivate = false,
-                            bool allowedFileSchemeAccess = false);
+                            bool allowedFileSchemeAccess = false,
+                            const std::string& blockedHostPatternsJson = "[]",
+                            const std::string& blockedPermissionsJson = "[]");
 
     /**
      * Live incremental permission sync (Kiwi/Chromium `UpdateExtensionPermissions`).
      * Atomically replaces the extension's granted API set, host patterns, Incognito
-     * flag, and `file://` flag while preserving cached manifest.json & i18n tables.
+     * flag, `file://` flag, and explicit user-blocked overrides while preserving
+     * cached manifest.json & i18n tables.
      */
     void UpdatePermissions(const std::string& extensionId,
                            const std::string& permissionsJson,
                            const std::string& hostPatternsJson,
                            bool allowedInPrivate,
-                           bool allowedFileSchemeAccess);
+                           bool allowedFileSchemeAccess,
+                           const std::string& blockedHostPatternsJson = "[]",
+                           const std::string& blockedPermissionsJson = "[]");
 
     void RemoveExtension(const std::string& extensionId);
     void ClearAll();
@@ -86,6 +91,8 @@ private:
         bool allowedFileSchemeAccess = false;
         std::unordered_set<std::string> permissions;
         std::vector<std::string> hostPatterns;
+        std::vector<std::string> blockedHostPatterns;
+        std::unordered_set<std::string> blockedPermissions;
         std::string manifestJson;
         std::unordered_map<std::string, std::string> exactMessages;
         std::unordered_map<std::string, std::string> lowerMessages;

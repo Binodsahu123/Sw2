@@ -68,4 +68,24 @@ interface IV8WorkerService {
         boolean allowedFileSchemeAccess
     );
     oneway void clearExtensionPolicy(String extensionId);
+    oneway void configureExtensionPolicyWithBlocks(
+        String extensionId,
+        String permissionsJson,
+        String hostPatternsJson,
+        String manifestOrPath,
+        boolean manifestIsFile,
+        String messagesOrPath,
+        boolean messagesIsFile,
+        String blockedHostPatternsJson,
+        String blockedPermissionsJson
+    );
+    oneway void updateExtensionPermissionsWithBlocks(
+        String extensionId,
+        String permissionsJson,
+        String hostPatternsJson,
+        boolean allowedInPrivate,
+        boolean allowedFileSchemeAccess,
+        String blockedHostPatternsJson,
+        String blockedPermissionsJson
+    );
 }

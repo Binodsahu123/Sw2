@@ -14,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -174,7 +175,9 @@ class KiwiPermissionsLiveSyncTest {
             ExtensionPermissionRequest(
                 extensionId = syncExtId,
                 permissions = listOf("cookies"),
-                origins = listOf("https://*.trusted.org/*")
+                origins = listOf("https://*.trusted.org/*"),
+                sourceContext = "POPUP",
+                isUserGesture = true
             )
         ) { res -> requestResult.set(res) }
 
@@ -295,7 +298,9 @@ class KiwiPermissionsLiveSyncTest {
         permissionAdapter.request(
             ExtensionPermissionRequest(
                 extensionId = minimalExtId,
-                permissions = listOf("unlimitedStorage")
+                permissions = listOf("unlimitedStorage"),
+                sourceContext = "POPUP",
+                isUserGesture = true
             )
         ) { }
         PermissionDialogEngine.activeExtensionPrompt.value?.onResponse(true)
@@ -389,4 +394,39 @@ class KiwiPermissionsLiveSyncTest {
         }
     }
 
+    @Test
+    fun blockedHostsAndImplicitApiBlocksSyncLiveToV8Backend() {
+        registerExtension(
+            id = syncExtId,
+            permissions = listOf("storage", "tabs"),
+            hostPermissions = listOf("<all_urls>")
+        )
+
+        val backend = V8ServiceWorkerBackend(context = context, useIsolatedWorkerProcess = false)
+        backend.setPermissionAdapter(permissionAdapter)
+
+        val pushedBlocks = CopyOnWriteArrayList<Triple<String, List<String>, List<String>>>()
+        backend.onBlockedPolicySyncedToV8 = { id, blockedHosts, blockedPerms ->
+            pushedBlocks.add(Triple(id, blockedHosts, blockedPerms))
+        }
+
+        // Initially storage/tabs are allowed by Option B parity with Kotlin.
+        assertTrue(permissionAdapter.hasApiPermission(syncExtId, "storage"))
+        assertTrue(permissionAdapter.hasApiPermission(syncExtId, "tabs"))
+
+        // Narrow host BLOCK while <all_urls> remains granted.
+        permissionAdapter.setHostDecision(syncExtId, "https://evil.com/*", "BLOCK")
+        assertTrue(pushedBlocks.isNotEmpty())
+        assertTrue(pushedBlocks.last().second.contains("https://evil.com/*"))
+        assertFalse(permissionAdapter.hasHostPermission(syncExtId, "https://evil.com/path"))
+        assertTrue(permissionAdapter.hasHostPermission(syncExtId, "https://good.com/path"))
+
+        // Explicit BLOCK on implicit storage/tabs removes them and pushes to V8.
+        permissionAdapter.setPermissionDecision(syncExtId, "storage", "BLOCK")
+        permissionAdapter.setPermissionDecision(syncExtId, "tabs", "BLOCK")
+        assertTrue(pushedBlocks.last().third.contains("storage"))
+        assertTrue(pushedBlocks.last().third.contains("tabs"))
+        assertFalse(permissionAdapter.hasApiPermission(syncExtId, "storage"))
+        assertFalse(permissionAdapter.hasApiPermission(syncExtId, "tabs"))
+    }
 }

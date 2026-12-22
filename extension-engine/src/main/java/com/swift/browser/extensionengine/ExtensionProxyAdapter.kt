@@ -689,6 +689,15 @@ class ExtensionProxyAdapter(
 
         if (!isProxyOverrideSupported()) {
             Log.i(TAG, "WebViewFeature.PROXY_OVERRIDE not supported on this WebView APK; retaining active proxy metadata")
+            eventManager?.triggerEventForExtension(
+                extensionId,
+                "proxy.onProxyError",
+                JSONObject().apply {
+                    put("fatal", false)
+                    put("error", "net::ERR_NOT_IMPLEMENTED")
+                    put("details", "Android WebView PROXY_OVERRIDE feature is not supported on this device")
+                }
+            )
             return false
         }
         if (endpoints.isEmpty()) {

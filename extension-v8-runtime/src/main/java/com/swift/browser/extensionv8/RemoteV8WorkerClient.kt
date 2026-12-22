@@ -99,6 +99,8 @@ class RemoteV8WorkerClient(
     private var connectLatch: CountDownLatch? = null
     @Volatile
     private var cachedStatus: String = "NATIVE_V8_STANDBY"
+    @Volatile
+    private var cachedFailureReason: String? = null
     private val shutdownRequested = AtomicBoolean(false)
 
     private data class CachedExtensionPolicy(
@@ -108,7 +110,9 @@ class RemoteV8WorkerClient(
         val messagesJson: String = "{}",
         val allowedInPrivate: Boolean = false,
         val allowedFileSchemeAccess: Boolean = false,
-        val hasBasePolicy: Boolean = false
+        val hasBasePolicy: Boolean = false,
+        val blockedHostPatternsJson: String = "[]",
+        val blockedPermissionsJson: String = "[]"
     )
 
     // Tracks workers currently live inside the remote :v8worker process (extId -> generationId).
@@ -349,13 +353,38 @@ class RemoteV8WorkerClient(
 
     fun clearQuarantine(extensionId: String) = crashCircuitBreaker.clear(extensionId)
 
+    fun getLastFailureReason(): String? = cachedFailureReason
+
+    fun isTerminalUnavailable(): Boolean =
+        cachedStatus == "NATIVE_V8_LIBS_MISSING" || cachedStatus == "NATIVE_V8_ABI_INVALID"
+
     @Synchronized
     fun ensureReady(): Boolean {
-        val svc = getOrBindService() ?: return false
+        if (isTerminalUnavailable()) {
+            return false
+        }
+        val svc = getOrBindService() ?: run {
+            cachedFailureReason = "Unable to bind isolated :v8worker process ($cachedStatus)"
+            return false
+        }
         return try {
             val ok = svc.ensureReady()
             cachedStatus = runCatching { svc.backendStatus }.getOrDefault(if (ok) "NATIVE_V8_READY" else "NATIVE_V8_FAILED")
-            if (ok || cachedStatus != "NATIVE_V8_FAILED") return ok
+            if (ok) {
+                cachedFailureReason = null
+                return true
+            }
+            if (cachedStatus == "NATIVE_V8_LIBS_MISSING" || cachedStatus == "NATIVE_V8_ABI_INVALID") {
+                cachedFailureReason = when (cachedStatus) {
+                    "NATIVE_V8_LIBS_MISSING" -> "Native V8 libraries are not packaged in this build ($cachedStatus)"
+                    else -> "Device ABI is unsupported by Native V8 ($cachedStatus)"
+                }
+                return false
+            }
+            if (cachedStatus != "NATIVE_V8_FAILED") {
+                cachedFailureReason = "Isolated :v8worker not ready ($cachedStatus)"
+                return false
+            }
 
             // V8::Initialize() failure is sticky within a process. The isolated service
             // retires that process after returning false; wait for Binder death and make
@@ -364,11 +393,22 @@ class RemoteV8WorkerClient(
             while (svc.asBinder().isBinderAlive && SystemClock.elapsedRealtime() < deadline) {
                 SystemClock.sleep(20L)
             }
-            if (svc.asBinder().isBinderAlive || shutdownRequested.get()) return false
+            if (svc.asBinder().isBinderAlive || shutdownRequested.get()) {
+                cachedFailureReason = "Isolated :v8worker failed to initialize ($cachedStatus)"
+                return false
+            }
             handleRemoteProcessDeath("NATIVE_V8_INIT_FAILED_PROCESS_RESTART", recordInCircuitBreaker = false)
-            val reboundSvc = getOrBindService() ?: return false
+            val reboundSvc = getOrBindService() ?: run {
+                cachedFailureReason = "Unable to rebind isolated :v8worker after init failure"
+                return false
+            }
             val retryOk = reboundSvc.ensureReady()
             cachedStatus = runCatching { reboundSvc.backendStatus }.getOrDefault(if (retryOk) "NATIVE_V8_READY" else "NATIVE_V8_FAILED")
+            if (retryOk) {
+                cachedFailureReason = null
+            } else {
+                cachedFailureReason = "Isolated :v8worker initialization failed ($cachedStatus)"
+            }
             retryOk
         } catch (t: Throwable) {
             Log.w(TAG, "ensureReady IPC failed; attempting single :v8worker rebind", t)
@@ -378,9 +418,11 @@ class RemoteV8WorkerClient(
             try {
                 val ok = reboundSvc.ensureReady()
                 cachedStatus = runCatching { reboundSvc.backendStatus }.getOrDefault(if (ok) "NATIVE_V8_READY" else "NATIVE_V8_FAILED")
+                if (ok) cachedFailureReason = null else cachedFailureReason = "Isolated :v8worker unavailable ($cachedStatus)"
                 ok
             } catch (retryErr: Throwable) {
                 Log.e(TAG, "ensureReady retry IPC failed", retryErr)
+                cachedFailureReason = "Isolated :v8worker IPC error: ${retryErr.message ?: retryErr.javaClass.simpleName}"
                 handleRemoteProcessDeath("REMOTE_V8_IPC_ERROR", recordInCircuitBreaker = false)
                 false
             }
@@ -434,22 +476,26 @@ class RemoteV8WorkerClient(
             if (policy.hasBasePolicy) {
                 val manifestEnc = V8IpcPayloadCodec.encode(appContext, policy.manifestJson, "policy_manifest")
                 val messagesEnc = V8IpcPayloadCodec.encode(appContext, policy.messagesJson, "policy_i18n")
-                svc.configureExtensionPolicy(
+                svc.configureExtensionPolicyWithBlocks(
                     extensionId,
                     policy.permissionsJson,
                     policy.hostPatternsJson,
                     manifestEnc.value,
                     manifestEnc.isFilePath,
                     messagesEnc.value,
-                    messagesEnc.isFilePath
+                    messagesEnc.isFilePath,
+                    policy.blockedHostPatternsJson,
+                    policy.blockedPermissionsJson
                 )
             }
-            svc.updateExtensionPermissions(
+            svc.updateExtensionPermissionsWithBlocks(
                 extensionId,
                 policy.permissionsJson,
                 policy.hostPatternsJson,
                 policy.allowedInPrivate,
-                policy.allowedFileSchemeAccess
+                policy.allowedFileSchemeAccess,
+                policy.blockedHostPatternsJson,
+                policy.blockedPermissionsJson
             )
         }.onFailure { err ->
             Log.w(TAG, "Failed to replay cached policy for $extensionId before startWorker", err)
@@ -648,7 +694,9 @@ class RemoteV8WorkerClient(
         permissionsJson: String,
         hostPatternsJson: String,
         manifestJson: String,
-        messagesJson: String
+        messagesJson: String,
+        blockedHostPatternsJson: String = "[]",
+        blockedPermissionsJson: String = "[]"
     ) {
         if (extensionId.isBlank() || shutdownRequested.get()) return
         val existing = cachedPolicies[extensionId]
@@ -659,21 +707,25 @@ class RemoteV8WorkerClient(
             messagesJson = messagesJson,
             allowedInPrivate = existing?.allowedInPrivate ?: false,
             allowedFileSchemeAccess = existing?.allowedFileSchemeAccess ?: false,
-            hasBasePolicy = true
+            hasBasePolicy = true,
+            blockedHostPatternsJson = blockedHostPatternsJson,
+            blockedPermissionsJson = blockedPermissionsJson
         )
         ipcExecutor.execute {
             val svc = getOrBindService() ?: return@execute
             runCatching {
                 val manifestEnc = V8IpcPayloadCodec.encode(appContext, manifestJson, "policy_manifest")
                 val messagesEnc = V8IpcPayloadCodec.encode(appContext, messagesJson, "policy_i18n")
-                svc.configureExtensionPolicy(
+                svc.configureExtensionPolicyWithBlocks(
                     extensionId,
                     permissionsJson,
                     hostPatternsJson,
                     manifestEnc.value,
                     manifestEnc.isFilePath,
                     messagesEnc.value,
-                    messagesEnc.isFilePath
+                    messagesEnc.isFilePath,
+                    blockedHostPatternsJson,
+                    blockedPermissionsJson
                 )
             }.onFailure { err ->
                 Log.w(TAG, "configureExtensionPolicy IPC failed for $extensionId", err)
@@ -686,7 +738,9 @@ class RemoteV8WorkerClient(
         permissionsJson: String,
         hostPatternsJson: String,
         allowedInPrivate: Boolean = false,
-        allowedFileSchemeAccess: Boolean = false
+        allowedFileSchemeAccess: Boolean = false,
+        blockedHostPatternsJson: String = "[]",
+        blockedPermissionsJson: String = "[]"
     ) {
         if (extensionId.isBlank() || shutdownRequested.get()) return
         val existing = cachedPolicies[extensionId]
@@ -697,17 +751,21 @@ class RemoteV8WorkerClient(
             permissionsJson = permissionsJson,
             hostPatternsJson = hostPatternsJson,
             allowedInPrivate = allowedInPrivate,
-            allowedFileSchemeAccess = allowedFileSchemeAccess
+            allowedFileSchemeAccess = allowedFileSchemeAccess,
+            blockedHostPatternsJson = blockedHostPatternsJson,
+            blockedPermissionsJson = blockedPermissionsJson
         )
         ipcExecutor.execute {
             val svc = service?.takeIf { it.asBinder().isBinderAlive } ?: return@execute
             runCatching {
-                svc.updateExtensionPermissions(
+                svc.updateExtensionPermissionsWithBlocks(
                     extensionId,
                     permissionsJson,
                     hostPatternsJson,
                     allowedInPrivate,
-                    allowedFileSchemeAccess
+                    allowedFileSchemeAccess,
+                    blockedHostPatternsJson,
+                    blockedPermissionsJson
                 )
             }.onFailure { err ->
                 Log.w(TAG, "updateExtensionPermissions IPC failed for $extensionId", err)

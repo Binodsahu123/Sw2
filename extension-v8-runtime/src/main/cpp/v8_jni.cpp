@@ -759,6 +759,26 @@ Java_com_swift_browser_extensionv8_V8NativeBridge_nativeConfigureExtensionPolicy
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_swift_browser_extensionv8_V8NativeBridge_nativeConfigureExtensionPolicyWithBlocks(
+    JNIEnv* env, jobject thiz, jstring extensionId, jstring permissionsJson,
+    jstring hostPatternsJson, jstring manifestJson, jstring messagesJson,
+    jstring blockedHostPatternsJson, jstring blockedPermissionsJson) {
+    if (!extensionId) return;
+    try {
+        std::string extId = JStringToString(env, extensionId);
+        if (extId.empty()) return;
+        std::string perms = JStringToString(env, permissionsJson);
+        std::string hosts = JStringToString(env, hostPatternsJson);
+        std::string manifest = JStringToString(env, manifestJson);
+        std::string messages = JStringToString(env, messagesJson);
+        std::string blockedHosts = blockedHostPatternsJson ? JStringToString(env, blockedHostPatternsJson) : "[]";
+        std::string blockedPerms = blockedPermissionsJson ? JStringToString(env, blockedPermissionsJson) : "[]";
+        KiwiPermissionGate::GetInstance().ConfigureExtension(
+            extId, perms, hosts, manifest, messages, false, false, blockedHosts, blockedPerms);
+    } catch (...) {}
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_swift_browser_extensionv8_V8NativeBridge_nativeUpdateExtensionPermissions(
     JNIEnv* env, jobject thiz, jstring extensionId, jstring permissionsJson,
     jstring hostPatternsJson, jboolean allowedInPrivate, jboolean allowedFileSchemeAccess) {
@@ -770,6 +790,25 @@ Java_com_swift_browser_extensionv8_V8NativeBridge_nativeUpdateExtensionPermissio
         std::string hosts = JStringToString(env, hostPatternsJson);
         KiwiPermissionGate::GetInstance().UpdatePermissions(
             extId, perms, hosts, allowedInPrivate == JNI_TRUE, allowedFileSchemeAccess == JNI_TRUE);
+    } catch (...) {}
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_swift_browser_extensionv8_V8NativeBridge_nativeUpdateExtensionPermissionsWithBlocks(
+    JNIEnv* env, jobject thiz, jstring extensionId, jstring permissionsJson,
+    jstring hostPatternsJson, jboolean allowedInPrivate, jboolean allowedFileSchemeAccess,
+    jstring blockedHostPatternsJson, jstring blockedPermissionsJson) {
+    if (!extensionId) return;
+    try {
+        std::string extId = JStringToString(env, extensionId);
+        if (extId.empty()) return;
+        std::string perms = JStringToString(env, permissionsJson);
+        std::string hosts = JStringToString(env, hostPatternsJson);
+        std::string blockedHosts = blockedHostPatternsJson ? JStringToString(env, blockedHostPatternsJson) : "[]";
+        std::string blockedPerms = blockedPermissionsJson ? JStringToString(env, blockedPermissionsJson) : "[]";
+        KiwiPermissionGate::GetInstance().UpdatePermissions(
+            extId, perms, hosts, allowedInPrivate == JNI_TRUE, allowedFileSchemeAccess == JNI_TRUE,
+            blockedHosts, blockedPerms);
     } catch (...) {}
 }
 

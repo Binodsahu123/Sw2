@@ -15,6 +15,238 @@
 
 namespace orion::v8runtime {
 
+namespace {
+
+bool IsUnicodePropertyError(const std::string& err) {
+    if (err.find("Invalid property name") != std::string::npos ||
+        err.find("Invalid Unicode property") != std::string::npos ||
+        err.find("Extended_Pictographic") != std::string::npos) {
+        return true;
+    }
+    return err.find("Invalid escape") != std::string::npos &&
+           (err.find("\\p{") != std::string::npos || err.find("\\P{") != std::string::npos);
+}
+
+std::string ToLowerTrimmedAscii(const std::string& input) {
+    size_t start = 0;
+    size_t end = input.size();
+    while (start < end && std::isspace(static_cast<unsigned char>(input[start]))) ++start;
+    while (end > start && std::isspace(static_cast<unsigned char>(input[end - 1]))) --end;
+    std::string out;
+    out.reserve(end - start);
+    for (size_t i = start; i < end; ++i) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(input[i]))));
+    }
+    return out;
+}
+
+std::string DoubleBackslashes(const std::string& input) {
+    std::string out;
+    out.reserve(input.size() * 2);
+    for (char c : input) {
+        if (c == '\\') out.push_back('\\');
+        out.push_back(c);
+    }
+    return out;
+}
+
+std::string UnicodePropertyRangeFor(const std::string& rawProp) {
+    std::string prop = ToLowerTrimmedAscii(rawProp);
+    const size_t eq = prop.find('=');
+    if (eq != std::string::npos) {
+        prop = ToLowerTrimmedAscii(prop.substr(eq + 1));
+    }
+
+    if (prop == "extended_pictographic" || prop == "emoji" ||
+        prop == "emoji_presentation" || prop == "emoji_modifier" ||
+        prop == "emoji_modifier_base" || prop == "emoji_component" ||
+        prop == "epres" || prop == "emod" || prop == "ebase" ||
+        prop == "ecomp" || prop == "extpict") {
+        return "\\u{1F000}-\\u{1FAFF}\\u{2600}-\\u{27BF}\\u{2300}-\\u{23FF}"
+               "\\u{2B00}-\\u{2BFF}\\u{FE0F}\\u{203C}\\u{2049}\\u{2122}"
+               "\\u{2139}\\u{2194}-\\u{21AA}\\u{2934}\\u{2935}\\u{3030}"
+               "\\u{303D}\\u{3297}\\u{3299}";
+    }
+    if (prop == "ll" || prop == "lowercase_letter") {
+        return "a-z\\u00DF-\\u00F6\\u00F8-\\u00FF";
+    }
+    if (prop == "lu" || prop == "uppercase_letter") {
+        return "A-Z\\u00C0-\\u00D6\\u00D8-\\u00DE";
+    }
+    if (prop == "l" || prop == "letter" || prop == "lc" || prop == "cased_letter" ||
+        prop == "lt" || prop == "titlecase_letter" || prop == "lm" || prop == "modifier_letter" ||
+        prop == "lo" || prop == "other_letter" || prop == "alphabetic" || prop == "alpha" ||
+        prop == "id_start" || prop == "xid_start") {
+        return "A-Za-z\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF\\u0530-\\u058F"
+               "\\u0590-\\u05FF\\u0600-\\u06FF\\u0900-\\u097F\\u3040-\\u30FF"
+               "\\u3400-\\u9FFF\\uAC00-\\uD7AF";
+    }
+    if (prop == "nd" || prop == "decimal_number" || prop == "digit") {
+        return "0-9";
+    }
+    if (prop == "n" || prop == "number" || prop == "nl" || prop == "letter_number" ||
+        prop == "no" || prop == "other_number") {
+        return "0-9\\u00B2\\u00B3\\u00B9\\u00BC-\\u00BE\\u0660-\\u0669\\u0966-\\u096F";
+    }
+    if (prop == "id_continue" || prop == "xid_continue") {
+        return "A-Za-z0-9_\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF\\u0590-\\u05FF"
+               "\\u0600-\\u06FF\\u0900-\\u097F\\u3040-\\u30FF\\u3400-\\u9FFF\\uAC00-\\uD7AF";
+    }
+    if (prop == "z" || prop == "separator" || prop == "zs" || prop == "space_separator" ||
+        prop == "zl" || prop == "zp" || prop == "white_space" || prop == "wspace" ||
+        prop == "space") {
+        return " \\t\\r\\n\\f\\v\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000";
+    }
+    if (prop == "p" || prop == "punctuation" || prop == "punct" || prop == "pc" ||
+        prop == "pd" || prop == "ps" || prop == "pe" || prop == "pi" || prop == "pf" ||
+        prop == "po" || prop == "connector_punctuation" || prop == "dash_punctuation" ||
+        prop == "open_punctuation" || prop == "close_punctuation" ||
+        prop == "initial_punctuation" || prop == "final_punctuation" ||
+        prop == "other_punctuation") {
+        return "\\x21-\\x23\\x25-\\x2A\\x2C-\\x2F\\x3A\\x3B\\x3F\\x40\\x5B-\\x5D\\x5F"
+               "\\x7B\\x7D\\u00A1\\u00A7\\u00AB\\u00B6\\u00B7\\u00BB\\u00BF"
+               "\\u2010-\\u2027\\u2030-\\u205E";
+    }
+    if (prop == "s" || prop == "symbol" || prop == "sm" || prop == "sc" || prop == "sk" ||
+        prop == "so" || prop == "math_symbol" || prop == "currency_symbol" ||
+        prop == "modifier_symbol" || prop == "other_symbol") {
+        return "\\x24\\x2B\\x3C-\\x3E\\x5E\\x60\\x7C\\x7E\\u00A2-\\u00A6\\u00A8\\u00A9"
+               "\\u00AC\\u00AE-\\u00B1\\u00B4\\u00B8\\u00D7\\u00F7\\u20A0-\\u20CF"
+               "\\u2100-\\u214F\\u2190-\\u21FF\\u2200-\\u22FF\\u2300-\\u23FF"
+               "\\u2500-\\u27BF\\u2B00-\\u2BFF\\u{1F000}-\\u{1FAFF}";
+    }
+    if (prop == "m" || prop == "mark" || prop == "mn" || prop == "mc" || prop == "me" ||
+        prop == "nonspacing_mark" || prop == "spacing_mark" || prop == "enclosing_mark") {
+        return "\\u0300-\\u036F\\u0483-\\u0489\\u0591-\\u05BD\\u064B-\\u065F"
+               "\\u0900-\\u0903\\u093A-\\u094F\\u20D0-\\u20FF\\uFE00-\\uFE0F";
+    }
+    if (prop == "c" || prop == "other" || prop == "cc" || prop == "cf" ||
+        prop == "control" || prop == "format") {
+        return "\\x00-\\x1F\\x7F-\\x9F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF";
+    }
+    if (prop == "han" || prop == "hani") {
+        return "\\u3400-\\u4DBF\\u4E00-\\u9FFF\\u{20000}-\\u{2A6DF}";
+    }
+    if (prop == "hiragana" || prop == "hira") return "\\u3040-\\u309F";
+    if (prop == "katakana" || prop == "kana") return "\\u30A0-\\u30FF";
+    if (prop == "cyrillic" || prop == "cyrl") return "\\u0400-\\u04FF";
+    if (prop == "arabic" || prop == "arab") return "\\u0600-\\u06FF";
+    if (prop == "devanagari" || prop == "deva") return "\\u0900-\\u097F";
+    if (prop == "latin" || prop == "latn") return "A-Za-z\\u00C0-\\u024F";
+    if (prop == "ascii") return "\\x00-\\x7F";
+    if (prop == "ascii_hex_digit" || prop == "hex_digit") return "0-9A-Fa-f";
+    if (prop == "any") return "\\x00-\\u{10FFFF}";
+    return "";
+}
+
+bool IsCharEscaped(const std::string& src, size_t idx) {
+    size_t backslashes = 0;
+    while (idx > 0 && src[idx - 1] == '\\') {
+        ++backslashes;
+        --idx;
+    }
+    return (backslashes % 2) == 1;
+}
+
+bool IsInsideCharClass(const std::string& src, size_t pos) {
+    for (size_t back = pos; back > 0; --back) {
+        const size_t idx = back - 1;
+        const char c = src[idx];
+        if (c == '\n' || c == '\r') break;
+        if (!IsCharEscaped(src, idx)) {
+            if (c == '/' || c == ']') return false;
+            if (c == '[') return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Rewrites Unicode property escapes (\p{...} / \P{...}, single- or double-escaped)
+ * into ICU-free Unicode code point ranges compatible with V8 /u regex compilation.
+ * Triggered only after V8 reports an unsupported property name compile error.
+ */
+std::string SanitizeUnsupportedUnicodePropertyEscapes(const std::string& source) {
+    const size_t n = source.size();
+    std::string out;
+    out.reserve(n + 256);
+
+    bool changed = false;
+    size_t i = 0;
+    while (i < n) {
+        if (source[i] != '\\') {
+            out.push_back(source[i++]);
+            continue;
+        }
+
+        size_t bsCount = 0;
+        while (i + bsCount < n && source[i + bsCount] == '\\') {
+            ++bsCount;
+        }
+        const size_t pIdx = i + bsCount;
+        if ((bsCount == 1 || bsCount == 2) &&
+            pIdx + 3 < n &&
+            (source[pIdx] == 'p' || source[pIdx] == 'P') &&
+            source[pIdx + 1] == '{') {
+            size_t closeIdx = std::string::npos;
+            bool validName = true;
+            const size_t maxClose = std::min(n, pIdx + 66);
+            for (size_t k = pIdx + 2; k < maxClose; ++k) {
+                const char ch = source[k];
+                if (ch == '}') {
+                    closeIdx = (k > pIdx + 2) ? k : std::string::npos;
+                    break;
+                }
+                if (!(std::isalnum(static_cast<unsigned char>(ch)) ||
+                      ch == '_' || ch == '=' || ch == ' ')) {
+                    validName = false;
+                    break;
+                }
+            }
+
+            if (validName && closeIdx != std::string::npos) {
+                const bool negated = (source[pIdx] == 'P');
+                const bool doubleEscaped = (bsCount == 2);
+                const std::string propName = source.substr(pIdx + 2, closeIdx - (pIdx + 2));
+                std::string range = UnicodePropertyRangeFor(propName);
+                if (doubleEscaped && !range.empty()) {
+                    range = DoubleBackslashes(range);
+                }
+
+                const bool inCharClass = IsInsideCharClass(source, i);
+                if (range.empty()) {
+                    if (inCharClass) {
+                        // Drop unsupported member inside [...] so valid siblings still compile.
+                    } else if (negated) {
+                        out.append(doubleEscaped ? "[\\\\s\\\\S]" : "[\\s\\S]");
+                    } else {
+                        out.append(doubleEscaped ? "[^\\\\s\\\\S]" : "[^\\s\\S]");
+                    }
+                } else if (inCharClass) {
+                    if (!negated) {
+                        out.append(range);
+                    }
+                } else {
+                    out.append(negated ? "[^" : "[");
+                    out.append(range);
+                    out.push_back(']');
+                }
+
+                changed = true;
+                i = closeIdx + 1;
+                continue;
+            }
+        }
+
+        out.append(source, i, bsCount);
+        i += bsCount;
+    }
+
+    return changed ? out : source;
+}
+
+} // namespace
+
 V8ExtensionContext::V8ExtensionContext(const std::string& extensionId, int generationId, bool isModule)
     : m_extensionId(extensionId), m_generationId(generationId), m_isModule(isModule) {}
 
@@ -300,11 +532,30 @@ bool V8ExtensionContext::ExecuteScriptWithResult(const std::string& scriptConten
             return false;
         }
         const std::string errText = FormatException(m_isolate, context, try_catch);
-        LOG_CRASH_BOUNDARY_E("[CRASH_BOUNDARY] Stage: worker script compilation/evaluation | Status: ERROR | Extension: %s | Generation: %d | Error: %s",
-                             m_extensionId.c_str(), m_generationId, errText.c_str());
-        LOGE("Compilation error in %s: %s", m_extensionId.c_str(), errText.c_str());
-        DispatchWorkerError(m_extensionId, m_generationId, std::string("Script compile error: ") + errText);
-        return false;
+        bool recovered = false;
+        std::string retryErr;
+        if (IsUnicodePropertyError(errText)) {
+            const std::string patched = SanitizeUnsupportedUnicodePropertyEscapes(scriptContent);
+            v8::Local<v8::String> patchedText;
+            if (patched != scriptContent &&
+                v8::String::NewFromUtf8(m_isolate, patched.c_str(), v8::NewStringType::kNormal).ToLocal(&patchedText)) {
+                v8::TryCatch retryCatch(m_isolate);
+                if (v8::Script::Compile(context, patchedText, &origin).ToLocal(&script)) {
+                    LOGI("ExecuteScript recovered unsupported Unicode property regex in %s", originLabel.c_str());
+                    recovered = true;
+                } else {
+                    retryErr = FormatException(m_isolate, context, retryCatch);
+                }
+            }
+        }
+        if (!recovered) {
+            const std::string fullErr = errText + (retryErr.empty() ? "" : (" [retry failed: " + retryErr + "]"));
+            LOG_CRASH_BOUNDARY_E("[CRASH_BOUNDARY] Stage: worker script compilation/evaluation | Status: ERROR | Extension: %s | Generation: %d | Error: %s",
+                                 m_extensionId.c_str(), m_generationId, fullErr.c_str());
+            LOGE("Compilation error in %s: %s", m_extensionId.c_str(), fullErr.c_str());
+            DispatchWorkerError(m_extensionId, m_generationId, std::string("Script compile error: ") + fullErr);
+            return false;
+        }
     }
 
     v8::Local<v8::Value> result;
@@ -441,64 +692,19 @@ bool V8ExtensionContext::ImportScriptsSync(const std::vector<std::string>& scrip
             const std::string compileErr = FormatException(m_isolate, context, tryCatch);
             bool recovered = false;
             std::string retryErr;
-            if (compileErr.find("Invalid property name") != std::string::npos ||
-                compileErr.find("Extended_Pictographic") != std::string::npos) {
-                // Bundled V8/ICU lacks the Extended_Pictographic Unicode property table.
-                // Patch in memory only (both literal /.../gu and character-class [...]).
-                std::string patched = source;
-                const std::string needle = "\\p{Extended_Pictographic}";
-                const std::string innerRange =
-                    "\\u{1F000}-\\u{1FAFF}\\u{2600}-\\u{27BF}\\u{2300}-\\u{23FF}\\u{2B00}-\\u{2BFF}\\u{FE0F}";
-                const std::string outerClass = "[" + innerRange + "]";
-                size_t pos = 0;
-                while ((pos = patched.find(needle, pos)) != std::string::npos) {
-                    // Detect whether this occurrence is inside an unclosed `[` character class.
-                    bool inCharClass = false;
-                    for (size_t back = pos; back > 0; --back) {
-                        const char c = patched[back - 1];
-                        if (c == '\n' || c == '/') break;
-                        const bool escaped = (back >= 2 && patched[back - 2] == '\\');
-                        if (!escaped && c == ']') break;
-                        if (!escaped && c == '[') { inCharClass = true; break; }
-                    }
-                    const std::string& rep = inCharClass ? innerRange : outerClass;
-                    patched.replace(pos, needle.size(), rep);
-                    pos += rep.size();
-                }
+            if (IsUnicodePropertyError(compileErr)) {
+                // Bundled V8 builds without ICU lack Unicode property tables (\p{Extended_Pictographic}, \p{Emoji}, etc.).
+                const std::string patched = SanitizeUnsupportedUnicodePropertyEscapes(source);
                 v8::Local<v8::String> patchedText;
                 if (patched != source &&
                     v8::String::NewFromUtf8(m_isolate, patched.c_str(), v8::NewStringType::kNormal).ToLocal(&patchedText)) {
                     v8::ScriptCompiler::Source patchedSource(patchedText, origin);
                     v8::TryCatch retryCatch(m_isolate);
                     if (v8::ScriptCompiler::Compile(context, &patchedSource).ToLocal(&script)) {
-                        LOGI("importScripts recovered Extended_Pictographic regex in %s", relative.c_str());
+                        LOGI("importScripts recovered unsupported Unicode property regex in %s", relative.c_str());
                         recovered = true;
                     } else {
                         retryErr = FormatException(m_isolate, context, retryCatch);
-                    }
-                }
-                // Also handle double-escaped string patterns if first pass didn't recover
-                if (!recovered) {
-                    const std::string needleEsc = "\\\\p{Extended_Pictographic}";
-                    std::string patched2 = patched;
-                    size_t p2 = 0;
-                    while ((p2 = patched2.find(needleEsc, p2)) != std::string::npos) {
-                        const std::string repEsc =
-                            "[\\\\u{1F000}-\\\\u{1FAFF}\\\\u{2600}-\\\\u{27BF}\\\\u{2300}-\\\\u{23FF}\\\\u{2B00}-\\\\u{2BFF}\\\\u{FE0F}]";
-                        patched2.replace(p2, needleEsc.size(), repEsc);
-                        p2 += repEsc.size();
-                    }
-                    v8::Local<v8::String> patchedText2;
-                    if (patched2 != patched &&
-                        v8::String::NewFromUtf8(m_isolate, patched2.c_str(), v8::NewStringType::kNormal).ToLocal(&patchedText2)) {
-                        v8::ScriptCompiler::Source patchedSource2(patchedText2, origin);
-                        v8::TryCatch retryCatch2(m_isolate);
-                        if (v8::ScriptCompiler::Compile(context, &patchedSource2).ToLocal(&script)) {
-                            LOGI("importScripts recovered double-escaped Extended_Pictographic in %s", relative.c_str());
-                            recovered = true;
-                        } else {
-                            retryErr = FormatException(m_isolate, context, retryCatch2);
-                        }
                     }
                 }
             }
@@ -897,9 +1103,29 @@ v8::MaybeLocal<v8::Module> V8ExtensionContext::CompileModule(
     v8::Local<v8::Module> module;
     if (!v8::ScriptCompiler::CompileModule(isolate, &source).ToLocal(&module)) {
         const std::string errText = FormatException(isolate, context, tc);
-        LOGE("Module compile failed %s: %s", modulePath.c_str(), errText.c_str());
-        DispatchWorkerError(m_extensionId, m_generationId, std::string("Module compile error in ") + modulePath + ": " + errText);
-        return v8::MaybeLocal<v8::Module>();
+        bool recovered = false;
+        std::string retryErr;
+        if (IsUnicodePropertyError(errText)) {
+            const std::string patched = SanitizeUnsupportedUnicodePropertyEscapes(sourceIt->second);
+            v8::Local<v8::String> patchedText;
+            if (patched != sourceIt->second &&
+                v8::String::NewFromUtf8(isolate, patched.c_str(), v8::NewStringType::kNormal).ToLocal(&patchedText)) {
+                v8::ScriptCompiler::Source patchedSource(patchedText, origin);
+                v8::TryCatch retryCatch(isolate);
+                if (v8::ScriptCompiler::CompileModule(isolate, &patchedSource).ToLocal(&module)) {
+                    LOGI("CompileModule recovered unsupported Unicode property regex in %s", modulePath.c_str());
+                    recovered = true;
+                } else {
+                    retryErr = FormatException(isolate, context, retryCatch);
+                }
+            }
+        }
+        if (!recovered) {
+            const std::string fullErr = errText + (retryErr.empty() ? "" : (" [retry failed: " + retryErr + "]"));
+            LOGE("Module compile failed %s: %s", modulePath.c_str(), fullErr.c_str());
+            DispatchWorkerError(m_extensionId, m_generationId, std::string("Module compile error in ") + modulePath + ": " + fullErr);
+            return v8::MaybeLocal<v8::Module>();
+        }
     }
 
     m_modules[modulePath].Reset(isolate, module);

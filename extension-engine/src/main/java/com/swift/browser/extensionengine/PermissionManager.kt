@@ -60,6 +60,11 @@ class PermissionManager(
             return false
         }
 
+        // 0. Explicit user BLOCK on any matching host pattern always wins over manifest fallback
+        if (adapter.isHostExplicitlyBlocked(extensionId, url)) {
+            return false
+        }
+
         // 1. Check direct adapter
         if (adapter.hasHostPermission(extensionId, url)) {
             return true
@@ -92,6 +97,11 @@ class PermissionManager(
         }
         if (adapter.hasApiPermission(extensionId, requiredPermission)) {
             return true
+        }
+        // When the extension is registered, ExtensionPermissionAdapter is the single
+        // source of truth so stale manifest lists cannot bypass revoked/disabled state.
+        if (registry?.getExtension(extensionId) != null || adapter.hasRegisteredExtension(extensionId)) {
+            return false
         }
         return permissions.any { it.trim().equals(requiredPermission.trim(), ignoreCase = true) }
     }

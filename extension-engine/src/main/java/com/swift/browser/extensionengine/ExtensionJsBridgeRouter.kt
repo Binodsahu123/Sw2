@@ -170,24 +170,29 @@ class ExtensionJsBridgeRouter(
             throw SecurityException("SecurityError: Extension $extensionId is disabled")
         }
         val reqClean = requiredPermission.trim().lowercase()
-        if (reqClean == "storage" || reqClean == "runtime" || reqClean == "tabs" || reqClean == "activetab") return
-        if (reqClean == "sidepanel" && ext.sidePanelPath.isNotBlank()) return
-        if (reqClean == "action" && (ext.actionSpec.hasAction || ext.popupPath.isNotBlank() || ext.actionPopup.isNotBlank())) return
+        if (reqClean == "storage" || reqClean == "runtime" || reqClean == "tabs" || reqClean == "activetab") {
+            if (permissionAdapter.getPermissionDecision(extensionId, reqClean) == "BLOCK") {
+                throw SecurityException("SecurityError: Extension permission '$requiredPermission' is blocked by user.")
+            }
+            return
+        }
+        if (reqClean == "sidepanel" && ext.sidePanelPath.isNotBlank()) {
+            if (permissionAdapter.getPermissionDecision(extensionId, reqClean) == "BLOCK") {
+                throw SecurityException("SecurityError: Extension permission 'sidePanel' is blocked by user.")
+            }
+            return
+        }
+        if (reqClean == "action" && (ext.actionSpec.hasAction || ext.popupPath.isNotBlank() || ext.actionPopup.isNotBlank())) {
+            if (permissionAdapter.getPermissionDecision(extensionId, reqClean) == "BLOCK") {
+                throw SecurityException("SecurityError: Extension permission 'action' is blocked by user.")
+            }
+            return
+        }
 
         if (reqClean == "webrequest") {
             val wrPerms = listOf("webRequest", "webRequestBlocking", "webRequestAuthProvider")
             if (wrPerms.any { permissionAdapter.hasApiPermission(extensionId, it) }) return
-            val manifestPerms = runCatching {
-                val manifest = JSONObject(ext.manifestJson)
-                val pArr = manifest.optJSONArray("permissions")
-                buildList {
-                    if (pArr != null) {
-                        for (i in 0 until pArr.length()) add(pArr.optString(i, ""))
-                    }
-                }
-            }.getOrDefault(emptyList())
-            if (manifestPerms.any { perm -> wrPerms.any { perm.equals(it, ignoreCase = true) } }) return
-            throw SecurityException("SecurityError: Extension does not have 'webRequest' permission in manifest.")
+            throw SecurityException("SecurityError: Extension does not have 'webRequest' permission.")
         }
 
         if (reqClean == "declarativenetrequest") {
@@ -197,39 +202,11 @@ class ExtensionJsBridgeRouter(
                 "declarativeNetRequestFeedback"
             )
             if (dnrPerms.any { permissionAdapter.hasApiPermission(extensionId, it) }) return
-            val manifestPerms = runCatching {
-                val manifest = JSONObject(ext.manifestJson)
-                val pArr = manifest.optJSONArray("permissions")
-                buildList {
-                    if (pArr != null) {
-                        for (i in 0 until pArr.length()) add(pArr.optString(i, ""))
-                    }
-                }
-            }.getOrDefault(emptyList())
-            if (manifestPerms.any { perm -> dnrPerms.any { perm.equals(it, ignoreCase = true) } }) return
-            throw SecurityException("SecurityError: Extension does not have 'declarativeNetRequest' permission in manifest.")
+            throw SecurityException("SecurityError: Extension does not have 'declarativeNetRequest' permission.")
         }
 
         if (!permissionAdapter.hasApiPermission(extensionId, requiredPermission)) {
-            val manifestPerms = try {
-                val manifest = JSONObject(ext.manifestJson)
-                val perms = mutableListOf<String>()
-                val pArr = manifest.optJSONArray("permissions")
-                if (pArr != null) {
-                    for (i in 0 until pArr.length()) perms.add(pArr.optString(i, ""))
-                }
-                val oArr = manifest.optJSONArray("host_permissions")
-                if (oArr != null) {
-                    for (i in 0 until oArr.length()) perms.add(oArr.optString(i, ""))
-                }
-                if (manifest.has("side_panel")) perms.add("sidePanel")
-                perms
-            } catch (e: Exception) {
-                emptyList<String>()
-            }
-            if (!manifestPerms.any { it.equals(requiredPermission, ignoreCase = true) || (reqClean == "sidepanel" && it.equals("side_panel", ignoreCase = true)) }) {
-                throw SecurityException("SecurityError: Extension does not have '$requiredPermission' permission in manifest.")
-            }
+            throw SecurityException("SecurityError: Extension does not have '$requiredPermission' permission.")
         }
     }
 
@@ -662,7 +639,9 @@ class ExtensionJsBridgeRouter(
                                 origin = sender.origin,
                                 isPrivate = sender.isPrivate,
                                 privateSessionId = sender.privateSessionId,
-                                isUserGesture = requested.optBoolean("userGesture", false)
+                                isUserGesture = sender.hasUserGesture ||
+                                    sender.contextType == ExtensionContextType.POPUP ||
+                                    sender.contextType == ExtensionContextType.OPTIONS
                             )
                         ) { result ->
                             if (!continuation.isActive) return@request
@@ -1066,16 +1045,22 @@ class ExtensionJsBridgeRouter(
                 }
             }
 
-            // Proxy API: backed by AndroidX WebView ProxyController.setProxyOverride with fallback
+            // Canonical chrome.proxy.settings.* API (backed by AndroidX WebView ProxyController + OkHttp ProxySelector)
             api.startsWith("proxy.") -> {
-                if (api !in setOf("proxy.get", "proxy.set", "proxy.clear", "proxy.settings.get", "proxy.settings.set", "proxy.settings.clear")) {
+                val canonicalApi = when (api) {
+                    "proxy.get" -> "proxy.settings.get"
+                    "proxy.set" -> "proxy.settings.set"
+                    "proxy.clear" -> "proxy.settings.clear"
+                    else -> api
+                }
+                if (canonicalApi !in setOf("proxy.settings.get", "proxy.settings.set", "proxy.settings.clear")) {
                     throw UnsupportedOperationException("Unsupported proxy API route: $api")
                 }
                 verifyApiPermission(extId, "proxy")
-                when {
-                    api.endsWith(".settings.get") || api == "proxy.get" -> resolvedProxyAdapter.getSettings(sender, args.optJSONObject(0))
-                    api.endsWith(".settings.set") || api == "proxy.set" -> resolvedProxyAdapter.setSettings(sender, args.optJSONObject(0) ?: JSONObject())
-                    api.endsWith(".settings.clear") || api == "proxy.clear" -> resolvedProxyAdapter.clearSettings(sender, args.optJSONObject(0))
+                when (canonicalApi) {
+                    "proxy.settings.get" -> resolvedProxyAdapter.getSettings(sender, args.optJSONObject(0))
+                    "proxy.settings.set" -> resolvedProxyAdapter.setSettings(sender, args.optJSONObject(0) ?: JSONObject())
+                    "proxy.settings.clear" -> resolvedProxyAdapter.clearSettings(sender, args.optJSONObject(0))
                     else -> throw IllegalArgumentException("Unsupported proxy API: $api")
                 }
             }
