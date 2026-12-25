@@ -4730,18 +4730,31 @@ object V8WorkerBootstrap {
                                         upgEvt.target = req;
                                         upgEvt.currentTarget = req;
                                         req.dispatchEvent(upgEvt);
-                                        // Flush all schema & seed operations queued during onupgradeneeded before firing success
+                                        // Flush all schema & seed operations queued during onupgradeneeded, then commit DB version
                                         upgTx._queue.then(function() {
-                                            req.transaction = null;
                                             if (upgTx._hadError) {
+                                                req.transaction = null;
                                                 upgTx.error = upgTx._hadError;
                                                 upgTx.dispatchEvent({ type: 'error', target: upgTx, currentTarget: upgTx });
                                                 req.error = upgTx._hadError;
                                                 req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
-                                            } else {
+                                                return;
+                                            }
+                                            return __callHost('indexeddb.commitUpgrade', [{
+                                                dbName: dbName,
+                                                version: res.version || 1
+                                            }]).then(function() {
+                                                req.transaction = null;
                                                 upgTx.dispatchEvent({ type: 'complete', target: upgTx, currentTarget: upgTx });
                                                 req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
-                                            }
+                                            }).catch(function(err) {
+                                                var domErr = __idbToDomError(err);
+                                                req.transaction = null;
+                                                upgTx.error = domErr;
+                                                upgTx.dispatchEvent({ type: 'error', target: upgTx, currentTarget: upgTx });
+                                                req.error = domErr;
+                                                req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
+                                            });
                                         });
                                     } else {
                                         req.dispatchEvent({ type: 'success', target: req, currentTarget: req });

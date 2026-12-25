@@ -126,32 +126,57 @@ class ExtensionIndexedDbStore private constructor(
         db.beginTransaction()
         try {
             val existingVersion = queryDatabaseVersion(db, extId, dbName)
-            val oldVersion = existingVersion ?: 0L
+            val stores = if (existingVersion != null) loadDatabaseSchema(db, extId, dbName) else JSONArray()
+            // W3C IndexedDB: do NOT permanently commit targetVersion until onupgradeneeded finishes.
+            // Also recover any previously stranded empty database (version > 0 with 0 object stores).
+            val isEmptyStrandedDb = existingVersion != null && existingVersion > 0L && stores.length() == 0
+            val oldVersion = when {
+                existingVersion == null -> 0L
+                isEmptyStrandedDb -> 0L
+                else -> existingVersion
+            }
             val targetVersion = when {
-                requestedVersion == null -> if (oldVersion > 0L) oldVersion else 1L
+                requestedVersion == null -> if (oldVersion > 0L) oldVersion else (existingVersion?.takeIf { it > 0L } ?: 1L)
                 requestedVersion < 1L -> throw IllegalArgumentException("TypeError: Database version must be >= 1")
                 oldVersion > 0L && requestedVersion < oldVersion ->
                     throw IllegalStateException("VersionError: Requested version ($requestedVersion) is less than existing version ($oldVersion)")
                 else -> requestedVersion
             }
 
-            if (existingVersion == null || targetVersion != existingVersion) {
+            if (existingVersion == null) {
                 val values = ContentValues().apply {
                     put("extension_id", extId)
                     put("db_name", dbName)
-                    put("version", targetVersion)
+                    put("version", 0L)
                 }
                 db.insertWithOnConflict("idb_databases", null, values, SQLiteDatabase.CONFLICT_REPLACE)
             }
 
-            val stores = loadDatabaseSchema(db, extId, dbName)
+            val upgraded = targetVersion > oldVersion
             db.setTransactionSuccessful()
             JSONObject()
                 .put("name", dbName)
                 .put("version", targetVersion)
                 .put("oldVersion", oldVersion)
-                .put("upgraded", targetVersion > oldVersion)
+                .put("upgraded", upgraded)
                 .put("stores", stores)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun commitUpgrade(extId: String, dbName: String, version: Long): JSONObject = synchronized(dbLock) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val values = ContentValues().apply {
+                put("extension_id", extId)
+                put("db_name", dbName)
+                put("version", version.coerceAtLeast(1L))
+            }
+            db.insertWithOnConflict("idb_databases", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+            JSONObject().put("committed", true).put("version", version.coerceAtLeast(1L))
         } finally {
             db.endTransaction()
         }

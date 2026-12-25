@@ -1524,6 +1524,7 @@ class ExtensionJsBridgeRouter(
                 val reqVer = if (req.has("version") && !req.isNull("version")) req.optLong("version") else null
                 indexedDbStore.openDatabase(extId, dbName, reqVer)
             }
+            "commitUpgrade" -> indexedDbStore.commitUpgrade(extId, dbName, req.optLong("version", 1L))
             "deleteDatabase" -> indexedDbStore.deleteDatabase(extId, dbName)
             "createObjectStore" -> indexedDbStore.createObjectStore(
                 extId = extId,
