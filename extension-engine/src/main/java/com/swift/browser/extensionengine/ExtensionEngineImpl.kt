@@ -3293,7 +3293,38 @@ class ExtensionEngineImpl(
                         }
                     };
 
-                    return contextObj;
+                    const _missingEventCache = {};
+                    const _ignoredProxyProps = {
+                        __esModule: true, default: true, then: true, catch: true,
+                        finally: true, toJSON: true, valueOf: true, toString: true,
+                        constructor: true, prototype: true, nodeType: true, "\u0024\u0024typeof": true
+                    };
+                    const _wrapNamespaceEvents = function(obj, prefix) {
+                        if (!obj || typeof obj !== "object" || typeof Proxy === "undefined") return obj;
+                        Object.keys(obj).forEach(function(k) {
+                            const v = obj[k];
+                            if (v && typeof v === "object" && !Array.isArray(v) && typeof v.addListener !== "function") {
+                                obj[k] = _wrapNamespaceEvents(v, prefix ? (prefix + "." + k) : k);
+                            }
+                        });
+                        return new Proxy(obj, {
+                            get: function(target, prop) {
+                                if (prop in target && target[prop] !== undefined) return target[prop];
+                                if (typeof prop !== "string" || _ignoredProxyProps[prop]) return target[prop];
+                                const fullPath = prefix ? (prefix + "." + prop) : prop;
+                                if (/^on[A-Z]/.test(prop)) {
+                                    if (!_missingEventCache[fullPath]) {
+                                        _missingEventCache[fullPath] = createEvent(contextExtId, fullPath);
+                                        try { console.warn("[EXT_EVENT_SHIM] Synthesized missing event:", fullPath); } catch (_) {}
+                                    }
+                                    return _missingEventCache[fullPath];
+                                }
+                                return target[prop];
+                            }
+                        });
+                    };
+
+                    return _wrapNamespaceEvents(contextObj, "");
                 };
 
                 window._swiftExtensionContexts = window._swiftExtensionContexts || {};
