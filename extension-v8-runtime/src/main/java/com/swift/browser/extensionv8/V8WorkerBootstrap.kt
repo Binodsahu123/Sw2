@@ -4225,15 +4225,18 @@ object V8WorkerBootstrap {
                                     });
                                 };
                                 idxObj.openCursor = function(query, direction) {
-                                    var matches = storeDef.records.filter(function(r) {
-                                        var iv = __extractPath(r.value, idxDef.keyPath);
-                                        return keyMatch(query, iv);
-                                    });
-                                    if (direction === 'prev' || direction === 'prevunique') matches.reverse();
+                                    var matches = null;
                                     var idx = 0;
                                     var req = new global.IDBRequest();
                                     function emitNext() {
                                         Promise.resolve().then(function() {
+                                            if (matches === null) {
+                                                matches = storeDef.records.filter(function(r) {
+                                                    var iv = __extractPath(r.value, idxDef.keyPath);
+                                                    return keyMatch(query, iv);
+                                                });
+                                                if (direction === 'prev' || direction === 'prevunique') matches.reverse();
+                                            }
                                             if (idx >= matches.length) {
                                                 req.result = null;
                                             } else {
@@ -4254,15 +4257,18 @@ object V8WorkerBootstrap {
                                     return req;
                                 };
                                 idxObj.openKeyCursor = function(query, direction) {
-                                    var matches = storeDef.records.filter(function(r) {
-                                        var iv = __extractPath(r.value, idxDef.keyPath);
-                                        return keyMatch(query, iv);
-                                    });
-                                    if (direction === 'prev' || direction === 'prevunique') matches.reverse();
+                                    var matches = null;
                                     var idx = 0;
                                     var req = new global.IDBRequest();
                                     function emitNext() {
                                         Promise.resolve().then(function() {
+                                            if (matches === null) {
+                                                matches = storeDef.records.filter(function(r) {
+                                                    var iv = __extractPath(r.value, idxDef.keyPath);
+                                                    return keyMatch(query, iv);
+                                                });
+                                                if (direction === 'prev' || direction === 'prevunique') matches.reverse();
+                                            }
                                             if (idx >= matches.length) {
                                                 req.result = null;
                                             } else {
@@ -4379,12 +4385,15 @@ object V8WorkerBootstrap {
                                     });
                                 },
                                 openCursor: function(query, direction) {
-                                    var matches = storeDef.records.filter(function(r) { return keyMatch(query, r.key); });
-                                    if (direction === 'prev' || direction === 'prevunique') matches.reverse();
+                                    var matches = null;
                                     var idx = 0;
                                     var req = new global.IDBRequest();
                                     function emitNext() {
                                         Promise.resolve().then(function() {
+                                            if (matches === null) {
+                                                matches = storeDef.records.filter(function(r) { return keyMatch(query, r.key); });
+                                                if (direction === 'prev' || direction === 'prevunique') matches.reverse();
+                                            }
                                             if (idx >= matches.length) {
                                                 req.result = null;
                                             } else {
@@ -4405,12 +4414,15 @@ object V8WorkerBootstrap {
                                     return req;
                                 },
                                 openKeyCursor: function(query, direction) {
-                                    var matches = storeDef.records.filter(function(r) { return keyMatch(query, r.key); });
-                                    if (direction === 'prev' || direction === 'prevunique') matches.reverse();
+                                    var matches = null;
                                     var idx = 0;
                                     var req = new global.IDBRequest();
                                     function emitNext() {
                                         Promise.resolve().then(function() {
+                                            if (matches === null) {
+                                                matches = storeDef.records.filter(function(r) { return keyMatch(query, r.key); });
+                                                if (direction === 'prev' || direction === 'prevunique') matches.reverse();
+                                            }
                                             if (idx >= matches.length) {
                                                 req.result = null;
                                             } else {
@@ -4555,6 +4567,312 @@ object V8WorkerBootstrap {
                                 return req;
                             }
                         });
+                    }
+
+                    // 9a. Additional Web Platform APIs (URLPattern, EventSource, FileReader, OffscreenCanvas/ImageBitmap honest guards)
+                    if (typeof global.URLPattern === 'undefined') {
+                        global.URLPattern = function URLPattern(input, baseURL) {
+                            var spec = {};
+                            if (typeof input === 'string') {
+                                var raw = input.trim();
+                                var baseStr = baseURL ? String(baseURL) : undefined;
+                                var schemeIdx = raw.indexOf('://');
+                                if (schemeIdx >= 0) {
+                                    spec.protocol = raw.slice(0, schemeIdx);
+                                    var rest = raw.slice(schemeIdx + 3);
+                                    var hashIdx = rest.indexOf('#');
+                                    if (hashIdx >= 0) { spec.hash = rest.slice(hashIdx + 1); rest = rest.slice(0, hashIdx); }
+                                    var qIdx = rest.indexOf('?');
+                                    if (qIdx >= 0) { spec.search = rest.slice(qIdx + 1); rest = rest.slice(0, qIdx); }
+                                    var slashIdx = rest.indexOf('/');
+                                    var hostPart = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+                                    spec.pathname = slashIdx >= 0 ? rest.slice(slashIdx) : '*';
+                                    var portIdx = hostPart.lastIndexOf(':');
+                                    if (portIdx >= 0 && hostPart.indexOf(']') < portIdx) {
+                                        spec.hostname = hostPart.slice(0, portIdx);
+                                        spec.port = hostPart.slice(portIdx + 1);
+                                    } else {
+                                        spec.hostname = hostPart;
+                                    }
+                                } else {
+                                    spec.pathname = raw || '*';
+                                    if (baseStr && typeof global.URL === 'function') {
+                                        try {
+                                            var bu = new global.URL(baseStr);
+                                            spec.protocol = bu.protocol.replace(':', '');
+                                            spec.hostname = bu.hostname;
+                                            spec.port = bu.port;
+                                        } catch (_) {}
+                                    }
+                                }
+                            } else if (input && typeof input === 'object') {
+                                spec = input;
+                            }
+                            this.protocol = spec.protocol !== undefined ? String(spec.protocol) : '*';
+                            this.username = spec.username !== undefined ? String(spec.username) : '*';
+                            this.password = spec.password !== undefined ? String(spec.password) : '*';
+                            this.hostname = spec.hostname !== undefined ? String(spec.hostname) : '*';
+                            this.port = spec.port !== undefined ? String(spec.port) : '*';
+                            this.pathname = spec.pathname !== undefined ? String(spec.pathname) : '*';
+                            this.search = spec.search !== undefined ? String(spec.search) : '*';
+                            this.hash = spec.hash !== undefined ? String(spec.hash) : '*';
+                        };
+                        function __urlPatternToRegex(pat) {
+                            var groups = [];
+                            var s = String(pat || '*');
+                            if (s === '*') return { re: /^.*$/, groups: groups };
+                            var out = '^';
+                            for (var i = 0; i < s.length; i++) {
+                                var ch = s[i];
+                                if (ch === '*') { out += '(.*)'; groups.push(String(groups.length)); }
+                                else if (ch === ':') {
+                                    var j = i + 1;
+                                    while (j < s.length && /[A-Za-z0-9_]/.test(s[j])) j++;
+                                    if (j > i + 1) {
+                                        groups.push(s.slice(i + 1, j));
+                                        out += '([^/?#]+)';
+                                        i = j - 1;
+                                    } else {
+                                        out += '\\:';
+                                    }
+                                } else {
+                                    out += ch.replace(/[.+?^\u0024{}()|[\]\\]/g, '\\\u0024&');
+                                }
+                            }
+                            out += '\u0024';
+                            return { re: new RegExp(out), groups: groups };
+                        }
+                        global.URLPattern.prototype.exec = function(input, baseURL) {
+                            var u;
+                            try {
+                                if (typeof input === 'string') {
+                                    u = baseURL ? new global.URL(input, baseURL) : new global.URL(input);
+                                } else if (input && typeof input === 'object') {
+                                    var p = (input.protocol && input.protocol !== '*') ? input.protocol.replace(':', '') + ':' : 'https:';
+                                    var h = (input.hostname && input.hostname !== '*') ? input.hostname : 'example.com';
+                                    var pt = (input.port && input.port !== '*') ? ':' + input.port : '';
+                                    var pn = (input.pathname && input.pathname !== '*') ? input.pathname : '/';
+                                    var sr = (input.search && input.search !== '*') ? (input.search.charAt(0) === '?' ? input.search : '?' + input.search) : '';
+                                    var hs = (input.hash && input.hash !== '*') ? (input.hash.charAt(0) === '#' ? input.hash : '#' + input.hash) : '';
+                                    u = new global.URL(p + '//' + h + pt + pn + sr + hs);
+                                } else {
+                                    return null;
+                                }
+                            } catch (_) {
+                                return null;
+                            }
+                            var fields = [
+                                ['protocol', u.protocol.replace(':', '')],
+                                ['username', u.username],
+                                ['password', u.password],
+                                ['hostname', u.hostname],
+                                ['port', u.port],
+                                ['pathname', u.pathname],
+                                ['search', u.search.replace(/^\?/, '')],
+                                ['hash', u.hash.replace(/^#/, '')]
+                            ];
+                            var out = { inputs: baseURL ? [input, baseURL] : [input] };
+                            for (var fi = 0; fi < fields.length; fi++) {
+                                var key = fields[fi][0];
+                                var val = fields[fi][1];
+                                var compiled = __urlPatternToRegex(this[key]);
+                                var m = compiled.re.exec(val);
+                                if (!m) return null;
+                                var grp = {};
+                                for (var gi = 0; gi < compiled.groups.length; gi++) {
+                                    grp[compiled.groups[gi]] = m[gi + 1];
+                                }
+                                out[key] = { input: val, groups: grp };
+                            }
+                            return out;
+                        };
+                        global.URLPattern.prototype.test = function(input, baseURL) {
+                            return this.exec(input, baseURL) !== null;
+                        };
+                    }
+
+                    if (typeof global.FileReader === 'undefined') {
+                        global.FileReader = function FileReader() {
+                            this.readyState = 0;
+                            this.result = null;
+                            this.error = null;
+                            this.onloadstart = null;
+                            this.onprogress = null;
+                            this.onload = null;
+                            this.onerror = null;
+                            this.onabort = null;
+                            this.onloadend = null;
+                            this._listeners = {};
+                            this._aborted = false;
+                        };
+                        global.FileReader.EMPTY = 0;
+                        global.FileReader.LOADING = 1;
+                        global.FileReader.DONE = 2;
+                        global.FileReader.prototype.addEventListener = function(type, fn) {
+                            if (typeof fn !== 'function') return;
+                            var t = String(type);
+                            if (!this._listeners[t]) this._listeners[t] = [];
+                            if (this._listeners[t].indexOf(fn) === -1) this._listeners[t].push(fn);
+                        };
+                        global.FileReader.prototype.removeEventListener = function(type, fn) {
+                            var list = this._listeners[String(type)];
+                            if (!list) return;
+                            var idx = list.indexOf(fn);
+                            if (idx !== -1) list.splice(idx, 1);
+                        };
+                        global.FileReader.prototype.dispatchEvent = function(evt) {
+                            if (!evt || !evt.type) return true;
+                            var h = this['on' + evt.type];
+                            if (typeof h === 'function') { try { h.call(this, evt); } catch (e) { console.error(e); } }
+                            var list = this._listeners[evt.type];
+                            if (list) list.slice().forEach(function(fn) { try { fn.call(this, evt); } catch (e) { console.error(e); } }, this);
+                            return true;
+                        };
+                        global.FileReader.prototype.abort = function() {
+                            this._aborted = true;
+                            this.readyState = 2;
+                            this.dispatchEvent({ type: 'abort', target: this });
+                            this.dispatchEvent({ type: 'loadend', target: this });
+                        };
+                        global.FileReader.prototype._read = function(blob, mode, encoding) {
+                            var self = this;
+                            self._aborted = false;
+                            self.readyState = 1;
+                            self.error = null;
+                            self.dispatchEvent({ type: 'loadstart', target: self });
+                            var bufPromise = (blob && typeof blob.arrayBuffer === 'function')
+                                ? blob.arrayBuffer()
+                                : Promise.resolve(blob instanceof ArrayBuffer ? blob : (ArrayBuffer.isView(blob) ? blob.buffer : new ArrayBuffer(0)));
+                            Promise.resolve(bufPromise).then(function(ab) {
+                                if (self._aborted) return;
+                                var bytes = new Uint8Array(ab || new ArrayBuffer(0));
+                                if (mode === 'arraybuffer') {
+                                    self.result = ab;
+                                } else if (mode === 'text') {
+                                    self.result = (typeof global.TextDecoder === 'function')
+                                        ? new global.TextDecoder(encoding || 'utf-8').decode(bytes)
+                                        : String.fromCharCode.apply(null, Array.prototype.slice.call(bytes));
+                                } else if (mode === 'binary') {
+                                    var bin = '';
+                                    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+                                    self.result = bin;
+                                } else if (mode === 'dataurl') {
+                                    var b = '';
+                                    for (var j = 0; j < bytes.length; j++) b += String.fromCharCode(bytes[j]);
+                                    var mime = (blob && blob.type) ? blob.type : 'application/octet-stream';
+                                    self.result = 'data:' + mime + ';base64,' + (typeof global.btoa === 'function' ? global.btoa(b) : '');
+                                }
+                                self.readyState = 2;
+                                self.dispatchEvent({ type: 'load', target: self });
+                                self.dispatchEvent({ type: 'loadend', target: self });
+                            }).catch(function(err) {
+                                if (self._aborted) return;
+                                self.error = err;
+                                self.readyState = 2;
+                                self.dispatchEvent({ type: 'error', target: self });
+                                self.dispatchEvent({ type: 'loadend', target: self });
+                            });
+                        };
+                        global.FileReader.prototype.readAsText = function(blob, encoding) { this._read(blob, 'text', encoding); };
+                        global.FileReader.prototype.readAsDataURL = function(blob) { this._read(blob, 'dataurl'); };
+                        global.FileReader.prototype.readAsArrayBuffer = function(blob) { this._read(blob, 'arraybuffer'); };
+                        global.FileReader.prototype.readAsBinaryString = function(blob) { this._read(blob, 'binary'); };
+                    }
+
+                    if (typeof global.EventSource === 'undefined') {
+                        global.EventSource = function EventSource(url, init) {
+                            this.url = String(url || '');
+                            this.withCredentials = !!(init && init.withCredentials);
+                            this.readyState = 0;
+                            this.onopen = null;
+                            this.onmessage = null;
+                            this.onerror = null;
+                            this._listeners = {};
+                            this._closed = false;
+                            this._abortCtrl = (typeof global.AbortController === 'function') ? new global.AbortController() : null;
+                            var self = this;
+                            if (typeof global.fetch === 'function') {
+                                var opts = { headers: { Accept: 'text/event-stream' } };
+                                if (self._abortCtrl) opts.signal = self._abortCtrl.signal;
+                                global.fetch(self.url, opts).then(function(res) {
+                                    if (self._closed) return;
+                                    if (!res || !res.ok) throw new Error('EventSource HTTP ' + (res ? res.status : 'error'));
+                                    self.readyState = 1;
+                                    self.dispatchEvent({ type: 'open', target: self });
+                                    if (res.body && typeof res.body.getReader === 'function') {
+                                        var reader = res.body.getReader();
+                                        var dec = (typeof global.TextDecoder === 'function') ? new global.TextDecoder('utf-8') : null;
+                                        var buf = '';
+                                        function pump() {
+                                            return reader.read().then(function(chunk) {
+                                                if (self._closed || !chunk || chunk.done) return;
+                                                buf += dec ? dec.decode(chunk.value, { stream: true }) : String(chunk.value || '');
+                                                var parts = buf.split(/\r?\n\r?\n/);
+                                                buf = parts.pop() || '';
+                                                parts.forEach(function(block) {
+                                                    var dataLines = [];
+                                                    var evType = 'message';
+                                                    var lastId = '';
+                                                    block.split(/\r?\n/).forEach(function(line) {
+                                                        if (line.indexOf('data:') === 0) dataLines.push(line.slice(5).replace(/^ /, ''));
+                                                        else if (line.indexOf('event:') === 0) evType = line.slice(6).trim() || 'message';
+                                                        else if (line.indexOf('id:') === 0) lastId = line.slice(3).trim();
+                                                    });
+                                                    if (dataLines.length) {
+                                                        self.dispatchEvent({ type: evType, data: dataLines.join('\n'), lastEventId: lastId, origin: self.url, target: self });
+                                                    }
+                                                });
+                                                return pump();
+                                            });
+                                        }
+                                        return pump();
+                                    }
+                                }).catch(function(err) {
+                                    if (self._closed) return;
+                                    self.readyState = 2;
+                                    self.dispatchEvent({ type: 'error', error: err, target: self });
+                                });
+                            }
+                        };
+                        global.EventSource.CONNECTING = 0;
+                        global.EventSource.OPEN = 1;
+                        global.EventSource.CLOSED = 2;
+                        global.EventSource.prototype.addEventListener = function(type, fn) {
+                            if (typeof fn !== 'function') return;
+                            var t = String(type);
+                            if (!this._listeners[t]) this._listeners[t] = [];
+                            if (this._listeners[t].indexOf(fn) === -1) this._listeners[t].push(fn);
+                        };
+                        global.EventSource.prototype.removeEventListener = function(type, fn) {
+                            var list = this._listeners[String(type)];
+                            if (!list) return;
+                            var idx = list.indexOf(fn);
+                            if (idx !== -1) list.splice(idx, 1);
+                        };
+                        global.EventSource.prototype.dispatchEvent = function(evt) {
+                            if (!evt || !evt.type) return true;
+                            var h = this['on' + evt.type];
+                            if (typeof h === 'function') { try { h.call(this, evt); } catch (e) { console.error(e); } }
+                            var list = this._listeners[evt.type];
+                            if (list) list.slice().forEach(function(fn) { try { fn.call(this, evt); } catch (e) { console.error(e); } }, this);
+                            return true;
+                        };
+                        global.EventSource.prototype.close = function() {
+                            this._closed = true;
+                            this.readyState = 2;
+                            if (this._abortCtrl) { try { this._abortCtrl.abort(); } catch (_) {} }
+                        };
+                    }
+
+                    if (typeof global.OffscreenCanvas === 'undefined') {
+                        global.OffscreenCanvas = function OffscreenCanvas() {
+                            throw new global.DOMException('OffscreenCanvas is not supported in headless V8 worker; use chrome.offscreen.createDocument().', 'NotSupportedError');
+                        };
+                    }
+                    if (typeof global.ImageBitmap === 'undefined') {
+                        global.ImageBitmap = function ImageBitmap() {
+                            throw new global.DOMException('ImageBitmap is not supported in headless V8 worker; use chrome.offscreen.createDocument().', 'NotSupportedError');
+                        };
                     }
 
                     // 9b. Forward-compatible namespace shim. Explicitly implemented APIs
