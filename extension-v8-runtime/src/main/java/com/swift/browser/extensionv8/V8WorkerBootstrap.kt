@@ -4159,45 +4159,123 @@ object V8WorkerBootstrap {
                                 return __idbCmp(k, query) === 0;
                             }
                             function wrapIndex(idxDef) {
-                                return {
-                                    name: idxDef.name,
-                                    keyPath: idxDef.keyPath,
-                                    get: function(key) {
-                                        return __idbReq(function() {
-                                            for (var i = 0; i < storeDef.records.length; i++) {
-                                                var iv = __extractPath(storeDef.records[i].value, idxDef.keyPath);
-                                                if (keyMatch(key, iv)) return global.structuredClone(storeDef.records[i].value);
+                                var idxObj = Object.create(global.IDBIndex.prototype);
+                                idxObj.name = idxDef.name;
+                                idxObj.keyPath = idxDef.keyPath;
+                                idxObj.unique = !!idxDef.unique;
+                                idxObj.multiEntry = !!idxDef.multiEntry;
+                                idxObj.get = function(key) {
+                                    return __idbReq(function() {
+                                        for (var i = 0; i < storeDef.records.length; i++) {
+                                            var iv = __extractPath(storeDef.records[i].value, idxDef.keyPath);
+                                            if (keyMatch(key, iv)) return global.structuredClone(storeDef.records[i].value);
+                                        }
+                                        return undefined;
+                                    });
+                                };
+                                idxObj.getKey = function(key) {
+                                    return __idbReq(function() {
+                                        for (var i = 0; i < storeDef.records.length; i++) {
+                                            var iv = __extractPath(storeDef.records[i].value, idxDef.keyPath);
+                                            if (keyMatch(key, iv)) return storeDef.records[i].key;
+                                        }
+                                        return undefined;
+                                    });
+                                };
+                                idxObj.getAll = function(query, count) {
+                                    return __idbReq(function() {
+                                        var out = [];
+                                        for (var i = 0; i < storeDef.records.length; i++) {
+                                            var iv = __extractPath(storeDef.records[i].value, idxDef.keyPath);
+                                            if (keyMatch(query, iv)) {
+                                                out.push(global.structuredClone(storeDef.records[i].value));
+                                                if (count && out.length >= count) break;
                                             }
-                                            return undefined;
-                                        });
-                                    },
-                                    getAll: function(query, count) {
-                                        return __idbReq(function() {
-                                            var out = [];
-                                            for (var i = 0; i < storeDef.records.length; i++) {
-                                                var iv = __extractPath(storeDef.records[i].value, idxDef.keyPath);
-                                                if (keyMatch(query, iv)) {
-                                                    out.push(global.structuredClone(storeDef.records[i].value));
-                                                    if (count && out.length >= count) break;
-                                                }
+                                        }
+                                        return out;
+                                    });
+                                };
+                                idxObj.getAllKeys = function(query, count) {
+                                    return __idbReq(function() {
+                                        var out = [];
+                                        for (var i = 0; i < storeDef.records.length; i++) {
+                                            var iv = __extractPath(storeDef.records[i].value, idxDef.keyPath);
+                                            if (keyMatch(query, iv)) {
+                                                out.push(storeDef.records[i].key);
+                                                if (count && out.length >= count) break;
                                             }
-                                            return out;
-                                        });
-                                    },
-                                    getAllKeys: function(query, count) {
-                                        return __idbReq(function() {
-                                            var out = [];
-                                            for (var i = 0; i < storeDef.records.length; i++) {
-                                                var iv = __extractPath(storeDef.records[i].value, idxDef.keyPath);
-                                                if (keyMatch(query, iv)) {
-                                                    out.push(storeDef.records[i].key);
-                                                    if (count && out.length >= count) break;
-                                                }
+                                        }
+                                        return out;
+                                    });
+                                };
+                                idxObj.count = function(query) {
+                                    return __idbReq(function() {
+                                        var c = 0;
+                                        for (var i = 0; i < storeDef.records.length; i++) {
+                                            var iv = __extractPath(storeDef.records[i].value, idxDef.keyPath);
+                                            if (keyMatch(query, iv)) c++;
+                                        }
+                                        return c;
+                                    });
+                                };
+                                idxObj.openCursor = function(query, direction) {
+                                    var matches = storeDef.records.filter(function(r) {
+                                        var iv = __extractPath(r.value, idxDef.keyPath);
+                                        return keyMatch(query, iv);
+                                    });
+                                    if (direction === 'prev' || direction === 'prevunique') matches.reverse();
+                                    var idx = 0;
+                                    var req = new global.IDBRequest();
+                                    function emitNext() {
+                                        Promise.resolve().then(function() {
+                                            if (idx >= matches.length) {
+                                                req.result = null;
+                                            } else {
+                                                var rec = matches[idx];
+                                                var cur = Object.create(global.IDBCursorWithValue.prototype);
+                                                cur.key = __extractPath(rec.value, idxDef.keyPath);
+                                                cur.primaryKey = rec.key;
+                                                cur.value = global.structuredClone(rec.value);
+                                                cur.continue = function() { idx++; emitNext(); };
+                                                cur.advance = function(n) { idx += Math.max(1, n || 1); emitNext(); };
+                                                req.result = cur;
                                             }
-                                            return out;
+                                            req.readyState = 'done';
+                                            req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
                                         });
                                     }
+                                    emitNext();
+                                    return req;
                                 };
+                                idxObj.openKeyCursor = function(query, direction) {
+                                    var matches = storeDef.records.filter(function(r) {
+                                        var iv = __extractPath(r.value, idxDef.keyPath);
+                                        return keyMatch(query, iv);
+                                    });
+                                    if (direction === 'prev' || direction === 'prevunique') matches.reverse();
+                                    var idx = 0;
+                                    var req = new global.IDBRequest();
+                                    function emitNext() {
+                                        Promise.resolve().then(function() {
+                                            if (idx >= matches.length) {
+                                                req.result = null;
+                                            } else {
+                                                var rec = matches[idx];
+                                                var cur = Object.create(global.IDBCursor.prototype);
+                                                cur.key = __extractPath(rec.value, idxDef.keyPath);
+                                                cur.primaryKey = rec.key;
+                                                cur.continue = function() { idx++; emitNext(); };
+                                                cur.advance = function(n) { idx += Math.max(1, n || 1); emitNext(); };
+                                                req.result = cur;
+                                            }
+                                            req.readyState = 'done';
+                                            req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
+                                        });
+                                    }
+                                    emitNext();
+                                    return req;
+                                };
+                                return idxObj;
                             }
                             return {
                                 name: storeDef.name,
@@ -4298,21 +4376,48 @@ object V8WorkerBootstrap {
                                     var matches = storeDef.records.filter(function(r) { return keyMatch(query, r.key); });
                                     if (direction === 'prev' || direction === 'prevunique') matches.reverse();
                                     var idx = 0;
-                                    var req = { result: null, onsuccess: null, onerror: null };
+                                    var req = new global.IDBRequest();
                                     function emitNext() {
                                         Promise.resolve().then(function() {
                                             if (idx >= matches.length) {
                                                 req.result = null;
                                             } else {
                                                 var rec = matches[idx];
-                                                req.result = {
-                                                    key: rec.key,
-                                                    primaryKey: rec.key,
-                                                    value: global.structuredClone(rec.value),
-                                                    continue: function() { idx++; emitNext(); }
-                                                };
+                                                var cur = Object.create(global.IDBCursorWithValue.prototype);
+                                                cur.key = rec.key;
+                                                cur.primaryKey = rec.key;
+                                                cur.value = global.structuredClone(rec.value);
+                                                cur.continue = function() { idx++; emitNext(); };
+                                                cur.advance = function(n) { idx += Math.max(1, n || 1); emitNext(); };
+                                                req.result = cur;
                                             }
-                                            if (typeof req.onsuccess === 'function') req.onsuccess({ type: 'success', target: req });
+                                            req.readyState = 'done';
+                                            req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
+                                        });
+                                    }
+                                    emitNext();
+                                    return req;
+                                },
+                                openKeyCursor: function(query, direction) {
+                                    var matches = storeDef.records.filter(function(r) { return keyMatch(query, r.key); });
+                                    if (direction === 'prev' || direction === 'prevunique') matches.reverse();
+                                    var idx = 0;
+                                    var req = new global.IDBRequest();
+                                    function emitNext() {
+                                        Promise.resolve().then(function() {
+                                            if (idx >= matches.length) {
+                                                req.result = null;
+                                            } else {
+                                                var rec = matches[idx];
+                                                var cur = Object.create(global.IDBCursor.prototype);
+                                                cur.key = rec.key;
+                                                cur.primaryKey = rec.key;
+                                                cur.continue = function() { idx++; emitNext(); };
+                                                cur.advance = function(n) { idx += Math.max(1, n || 1); emitNext(); };
+                                                req.result = cur;
+                                            }
+                                            req.readyState = 'done';
+                                            req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
                                         });
                                     }
                                     emitNext();
