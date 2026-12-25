@@ -9,6 +9,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,9 +46,11 @@ fun ExtensionPageDialog(
 
     var isLoading by remember(extension.id, pageUrl) { mutableStateOf(true) }
     var reloadKey by remember(extension.id, pageUrl) { mutableIntStateOf(0) }
+    var isDevToolsExpanded by remember(extension.id, pageUrl) { mutableStateOf(false) }
     val activeTabId = remember(extension.id, pageUrl) { api.getActiveTabId() }
     val isEmbeddedModal = (surfaceType == ExtensionSurfaceType.OPTIONS_PAGE && !openInTab) ||
         surfaceType == ExtensionSurfaceType.POPUP_WINDOW
+    val isDevToolsDocked = surfaceType == ExtensionSurfaceType.DEVTOOLS_PANEL
 
     BackHandler(enabled = true, onBack = onDismiss)
 
@@ -61,9 +65,9 @@ fun ExtensionPageDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (isEmbeddedModal) {
+                    if (isEmbeddedModal || (isDevToolsDocked && !isDevToolsExpanded)) {
                         Modifier
-                            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
+                            .background(MaterialTheme.colorScheme.scrim.copy(alpha = if (isEmbeddedModal) 0.55f else 0.30f))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -73,29 +77,40 @@ fun ExtensionPageDialog(
                         Modifier
                     }
                 ),
-            contentAlignment = Alignment.Center
+            contentAlignment = if (isDevToolsDocked && !isDevToolsExpanded) Alignment.BottomCenter else Alignment.Center
         ) {
             val isWideScreen = maxWidth >= 600.dp
-            val containerModifier = if (isEmbeddedModal) {
-                if (isWideScreen) {
-                    Modifier
-                        .widthIn(min = 480.dp, max = 680.dp)
-                        .fillMaxWidth(0.88f)
-                        .heightIn(min = 360.dp, max = maxHeight * 0.80f)
-                } else {
-                    Modifier
-                        .fillMaxWidth(0.94f)
-                        .heightIn(min = 320.dp, max = maxHeight * 0.85f)
+            val containerModifier = when {
+                isEmbeddedModal -> {
+                    if (isWideScreen) {
+                        val maxOptHeight = minOf(640.dp, maxHeight * 0.90f)
+                        Modifier
+                            .widthIn(min = 400.dp, max = 680.dp)
+                            .fillMaxWidth(0.88f)
+                            .heightIn(min = 360.dp, max = maxOptHeight)
+                    } else {
+                        Modifier
+                            .fillMaxWidth(0.94f)
+                            .heightIn(min = 320.dp, max = maxHeight * 0.85f)
+                    }
                 }
-            } else {
-                Modifier.fillMaxSize()
+                isDevToolsDocked && !isDevToolsExpanded -> {
+                    Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(if (isWideScreen) 0.48f else 0.62f)
+                }
+                else -> Modifier.fillMaxSize()
             }
-            val containerShape = if (isEmbeddedModal) RoundedCornerShape(18.dp) else RoundedCornerShape(0.dp)
+            val containerShape = when {
+                isEmbeddedModal -> RoundedCornerShape(18.dp)
+                isDevToolsDocked && !isDevToolsExpanded -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+                else -> RoundedCornerShape(0.dp)
+            }
 
             Surface(
                 modifier = containerModifier
                     .then(
-                        if (isEmbeddedModal) {
+                        if (isEmbeddedModal || (isDevToolsDocked && !isDevToolsExpanded)) {
                             Modifier.clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -106,8 +121,8 @@ fun ExtensionPageDialog(
                         }
                     ),
                 shape = containerShape,
-                tonalElevation = if (isEmbeddedModal) 6.dp else 0.dp,
-                shadowElevation = if (isEmbeddedModal) 12.dp else 0.dp,
+                tonalElevation = if (isEmbeddedModal || isDevToolsDocked) 6.dp else 0.dp,
+                shadowElevation = if (isEmbeddedModal || isDevToolsDocked) 12.dp else 0.dp,
                 color = MaterialTheme.colorScheme.background
             ) {
                 Column(
@@ -122,7 +137,7 @@ fun ExtensionPageDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .then(if (!isEmbeddedModal) Modifier.statusBarsPadding() else Modifier)
+                                .then(if (!isEmbeddedModal && (!isDevToolsDocked || isDevToolsExpanded)) Modifier.statusBarsPadding() else Modifier)
                                 .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -146,6 +161,17 @@ fun ExtensionPageDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 11.sp
                             )
+                        }
+                        if (isDevToolsDocked) {
+                            IconButton(
+                                onClick = { isDevToolsExpanded = !isDevToolsExpanded },
+                                modifier = Modifier.testTag("extension_devtools_expand_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isDevToolsExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                                    contentDescription = if (isDevToolsExpanded) "Dock DevTools panel" else "Expand DevTools panel"
+                                )
+                            }
                         }
                         IconButton(
                             onClick = {

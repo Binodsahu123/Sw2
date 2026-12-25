@@ -41,6 +41,7 @@ fun ExtensionEngineUi(
         api = api,
         title = state.activeExtensionPageTitle,
         surfaceType = state.activeExtensionPageType,
+        openInTab = state.activeExtensionPageOpenInTab,
         onDismiss = { api.closeExtensionPage() }
     )
 

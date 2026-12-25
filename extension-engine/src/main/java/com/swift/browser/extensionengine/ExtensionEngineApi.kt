@@ -456,7 +456,8 @@ class ExtensionEngineApi private constructor(private val context: Context) {
         extensionId: String,
         pageUrl: String,
         title: String = "Extension page",
-        surfaceType: ExtensionSurfaceType = ExtensionSurfaceType.EXTENSION_PAGE
+        surfaceType: ExtensionSurfaceType = ExtensionSurfaceType.EXTENSION_PAGE,
+        openInTab: Boolean = false
     ) {
         val ext = _uiState.value.installedExtensions.find { it.id == extensionId }
             ?: extensionManager.engine.registry.getExtension(extensionId) ?: return
@@ -467,6 +468,7 @@ class ExtensionEngineApi private constructor(private val context: Context) {
                 activeExtensionPageUrl = pageUrl,
                 activeExtensionPageTitle = title,
                 activeExtensionPageType = surfaceType,
+                activeExtensionPageOpenInTab = openInTab,
                 showExtensionPage = true,
                 showActiveHubDialog = false,
                 showPopupBottomSheet = false,
@@ -490,7 +492,8 @@ class ExtensionEngineApi private constructor(private val context: Context) {
             extensionId = extensionId,
             pageUrl = surface.fullUrl,
             title = "Extension Options",
-            surfaceType = ExtensionSurfaceType.OPTIONS_PAGE
+            surfaceType = ExtensionSurfaceType.OPTIONS_PAGE,
+            openInTab = surface.openInTab
         )
     }
 
@@ -514,7 +517,8 @@ class ExtensionEngineApi private constructor(private val context: Context) {
                 activeExtensionPageExtension = null,
                 activeExtensionPageUrl = null,
                 activeExtensionPageTitle = "Extension page",
-                activeExtensionPageType = ExtensionSurfaceType.EXTENSION_PAGE
+                activeExtensionPageType = ExtensionSurfaceType.EXTENSION_PAGE,
+                activeExtensionPageOpenInTab = false
             )
         }
     }

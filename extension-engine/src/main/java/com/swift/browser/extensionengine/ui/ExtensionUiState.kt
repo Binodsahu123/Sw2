@@ -63,6 +63,7 @@ data class ExtensionUiState(
     val activeExtensionPageUrl: String? = null,
     val activeExtensionPageTitle: String = "Extension page",
     val activeExtensionPageType: com.swift.browser.extensionengine.ExtensionSurfaceType = com.swift.browser.extensionengine.ExtensionSurfaceType.EXTENSION_PAGE,
+    val activeExtensionPageOpenInTab: Boolean = false,
     val showStoreScreen: Boolean = false,
     val showPermissionDialog: Boolean = false,
     val showAnalyzerScreen: Boolean = false,
