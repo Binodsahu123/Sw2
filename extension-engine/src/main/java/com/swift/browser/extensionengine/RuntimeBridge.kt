@@ -505,6 +505,28 @@ class RuntimeBridge(
         val root = try {
             JSONObject(payloadJsonStr)
         } catch (e: Exception) {
+            if (callbackId.isNotBlank()) {
+                val errMsg = "INVALID_JSON: ${e.message ?: "Malformed bridge payload"}"
+                mainHandler.post {
+                    try {
+                        if (replyProxy != null) {
+                            replyProxy.postMessage(
+                                JSONObject().put("type", "api-response")
+                                    .put("callbackId", callbackId)
+                                    .put("error", errMsg)
+                                    .toString()
+                            )
+                        } else {
+                            webView?.evaluateJavascript(
+                                "window._extResponse(${JSONObject.quote(callbackId)}, ${JSONObject.quote(errMsg)}, null)",
+                                null
+                            )
+                        }
+                    } catch (postErr: Exception) {
+                        postErr.printStackTrace()
+                    }
+                }
+            }
             return
         }
 
@@ -512,9 +534,6 @@ class RuntimeBridge(
         val extensionId = root.optString("extensionId", "")
         val args = root.optJSONArray("args") ?: JSONArray()
         val runtimeGenerationId = root.optString("runtimeGenerationId", "gen1")
-        if (replyProxy != null && extensionId.isNotBlank()) {
-            registerWorldReplyProxy(extensionId, replyProxy)
-        }
 
         val startTime = System.currentTimeMillis()
         val extName = registry.getExtension(extensionId)?.name ?: extensionId
@@ -548,6 +567,9 @@ class RuntimeBridge(
                     val errMsg = "SecurityError: Invalid execution context or missing host permission for extension '$extensionId'."
                     sendErrorResponse(callbackId, errMsg)
                     return@launch
+                }
+                if (replyProxy != null && extensionId.isNotBlank()) {
+                    registerWorldReplyProxy(extensionId, replyProxy)
                 }
                 handleApiCall(api, extensionId, args, callbackId, runtimeGenerationId)
                 
@@ -1402,6 +1424,22 @@ class RuntimeBridge(
         portManager?.cleanupForFrame(tabId ?: this.tabId ?: return, frameId)
     }
 
+    private fun toJsonLiteral(value: Any?): String = when (value) {
+        null, is Unit, JSONObject.NULL -> "null"
+        is JSONObject, is JSONArray, is Boolean, is Number -> value.toString()
+        is String -> JSONObject.quote(value)
+        is Map<*, *> -> JSONObject(value.entries.associate { it.key.toString() to wrapJsonValue(it.value) }).toString()
+        is Collection<*> -> JSONArray(value.map { wrapJsonValue(it) }).toString()
+        else -> JSONObject.quote(value.toString())
+    }
+
+    private fun wrapJsonValue(v: Any?): Any? = when (v) {
+        null, JSONObject.NULL, is Boolean, is Number, is String, is JSONObject, is JSONArray -> v
+        is Map<*, *> -> JSONObject(v.entries.associate { it.key.toString() to wrapJsonValue(it.value) })
+        is Collection<*> -> JSONArray(v.map { wrapJsonValue(it) })
+        else -> v.toString()
+    }
+
     private fun sendSuccessResponse(callbackId: String, result: Any) {
         // A request may already have timed out or been cancelled. Never deliver a late
         // response to a callback that no longer exists in the originating document.
@@ -1430,11 +1468,7 @@ class RuntimeBridge(
                 requestId = callbackId
             )
         )
-        val resStr = when (result) {
-            is String -> JSONObject.quote(result)
-            is Unit -> "null"
-            else -> result.toString()
-        }
+        val resStr = toJsonLiteral(result)
         mainHandler.post {
             try {
                 val proxy = pending.replyProxy

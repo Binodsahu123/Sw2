@@ -58,11 +58,15 @@ class ExtensionJsBridgeRouter(
     private val fontSettingsAdapter: ExtensionFontSettingsAdapter? = null
 ) {
     private val appCtx: android.content.Context by lazy {
-        context ?: try {
-            val at = Class.forName("android.app.ActivityThread")
-            at.getMethod("currentApplication").invoke(null) as android.content.Context
-        } catch (_: Throwable) {
-            android.app.Application()
+        context?.applicationContext ?: run {
+            val resolved = try {
+                val at = Class.forName("android.app.ActivityThread")
+                at.getMethod("currentApplication").invoke(null) as? android.content.Context
+            } catch (_: Throwable) {
+                null
+            }
+            resolved?.applicationContext
+                ?: error("ExtensionJsBridgeRouter requires a valid Android Context")
         }
     }
     private val resolvedPermissionManager: PermissionManager by lazy { PermissionManager(appCtx, permissionAdapter) }

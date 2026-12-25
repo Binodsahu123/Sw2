@@ -73,7 +73,7 @@ fun ExtensionSidePanelSurface(
     Surface(
         modifier = modifier
             .fillMaxHeight()
-            .widthIn(max = 420.dp),
+            .widthIn(min = 320.dp, max = 420.dp),
         tonalElevation = 4.dp,
         shadowElevation = 8.dp,
         color = MaterialTheme.colorScheme.surface

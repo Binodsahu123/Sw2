@@ -2,11 +2,13 @@ package com.swift.browser.extensionengine
 
 enum class ExtensionSurfaceType {
     ACTION_POPUP,
+    POPUP_WINDOW,
     SIDE_PANEL,
     OPTIONS_PAGE,
     EXTENSION_PAGE,
     DEVTOOLS_PANEL,
     URL_OVERRIDE,
+    OFFSCREEN,
     BACKGROUND_WORKER,
     SERVICE_WORKER,
     BACKGROUND_PAGE,
@@ -25,6 +27,7 @@ data class ResolvedExtensionSurface(
     val overrideType: String? = null,
     val isVisibleUi: Boolean = when (surfaceType) {
         ExtensionSurfaceType.ACTION_POPUP,
+        ExtensionSurfaceType.POPUP_WINDOW,
         ExtensionSurfaceType.SIDE_PANEL,
         ExtensionSurfaceType.OPTIONS_PAGE,
         ExtensionSurfaceType.DEVTOOLS_PANEL,

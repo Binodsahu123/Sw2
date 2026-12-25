@@ -68,16 +68,17 @@ fun ExtensionPopupBottomSheet(
             contentAlignment = Alignment.BottomCenter
         ) {
             val isWideScreen = maxWidth >= 600.dp
+            val maxPopupHeight = if (isWideScreen) minOf(600.dp, maxHeight * 0.86f) else maxHeight * 0.82f
             val sheetModifier = if (isWideScreen) {
                 Modifier
-                    .widthIn(max = 560.dp)
+                    .widthIn(min = 280.dp, max = 560.dp)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.86f)
+                    .heightIn(min = 150.dp, max = maxPopupHeight)
                     .padding(bottom = 16.dp)
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.84f)
+                    .heightIn(min = 120.dp, max = maxPopupHeight)
             }
             val sheetShape = if (isWideScreen) {
                 RoundedCornerShape(20.dp)

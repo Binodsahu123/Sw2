@@ -123,13 +123,30 @@ object ExtensionPageLoader {
             return
         }
 
-        val interceptedResponse = ExtensionDirectoryResolver.handleExtensionRequest(
-            context = context,
-            urlStr = pageUrl,
-            isPrivate = isPrivate
-        )
+        val interceptedResponse = try {
+            ExtensionDirectoryResolver.handleExtensionRequest(
+                context = context,
+                urlStr = pageUrl,
+                isPrivate = isPrivate
+            )
+        } catch (t: Throwable) {
+            Log.e(TAG, "[EXT_PAGE] Failed to resolve resource for pageUrl=$pageUrl extId=$extensionId", t)
+            renderLoadErrorPage(webView, extensionId, pageUrl, "Resource error: ${t.message ?: t.javaClass.simpleName}")
+            return
+        }
 
-        val bootstrapScript = try { api.compileBootstrapScript(extensionId) } catch (_: Throwable) { "" }
+        val bootstrapScript = try {
+            api.compileBootstrapScript(extensionId)
+        } catch (t: Throwable) {
+            Log.e(TAG, "[EXT_PAGE] Failed to compile bootstrap script for extId=$extensionId", t)
+            renderLoadErrorPage(webView, extensionId, pageUrl, "Bootstrap error: ${t.message ?: t.javaClass.simpleName}")
+            return
+        }
+        if (bootstrapScript.isBlank()) {
+            Log.e(TAG, "[EXT_PAGE] Bootstrap script is empty for extId=$extensionId")
+            renderLoadErrorPage(webView, extensionId, pageUrl, "Bootstrap script is empty")
+            return
+        }
 
         if (interceptedResponse != null && interceptedResponse.data != null && interceptedResponse.statusCode in 200..299) {
             try {
@@ -177,72 +194,50 @@ object ExtensionPageLoader {
                 webView.loadDataWithBaseURL(ExtensionUrl.toWebViewOrigin(extensionId) + "/", errorHtml, "text/html", "UTF-8", physicalUrl)
             }
         } else {
-            Log.d(TAG, "[EXT_PAGE] Generating high-fidelity fallback surface for pageUrl=$pageUrl extId=$extensionId")
-            val cleanPath = ExtensionUrl.getResourcePath(pageUrl) ?: "popup.html"
-            val ext = api.uiState.value.installedExtensions.find { it.id == extensionId }
-            val extName = ext?.name ?: "Chrome Extension"
-            val extDesc = ext?.description ?: "WebExtension Surface active in Swift Browser"
-            val extVersion = ext?.version ?: "1.0.0"
-            val fallbackHtml = """
+            val status = interceptedResponse?.statusCode?.let { "HTTP $it" } ?: "Resource not found"
+            Log.w(TAG, "[EXT_PAGE] Failed to load pageUrl=$pageUrl extId=$extensionId reason=$status")
+            renderLoadErrorPage(webView, extensionId, pageUrl, status)
+        }
+    }
+
+    private fun renderLoadErrorPage(
+        webView: WebView,
+        extensionId: String,
+        pageUrl: String,
+        reason: String
+    ) {
+        val cleanPath = ExtensionUrl.getResourcePath(pageUrl) ?: "index.html"
+        val escapedUrl = pageUrl.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        val escapedId = extensionId.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        val escapedReason = reason.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        val errorHtml = """
             <!DOCTYPE html>
             <html>
             <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>$extName</title>
-            <script>
-            $bootstrapScript
-            </script>
+            <title>Extension Load Error</title>
             <style>
-              :root { color-scheme: light dark; }
-              body {
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-                margin: 0;
-                padding: 16px;
-                background: #0f172a;
-                color: #f8fafc;
-                box-sizing: border-box;
-              }
-              .card {
-                background: #1e293b;
-                border-radius: 16px;
-                padding: 18px;
-                box-shadow: 0 4px 12px rgba(0,0,0,0.3);
-                border: 1px solid #334155;
-              }
-              .header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-              .icon { width: 36px; height: 36px; border-radius: 8px; background: #3b82f6; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 18px; }
-              h2 { margin: 0; font-size: 17px; font-weight: 600; color: #fff; }
-              .version { font-size: 12px; color: #94a3b8; }
-              .desc { font-size: 13px; color: #cbd5e1; line-height: 1.4; margin-bottom: 16px; }
-              .status-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 20px; font-size: 12px; background: #064e3b; color: #34d399; font-weight: 500; margin-bottom: 16px; }
-              .dot { width: 8px; height: 8px; border-radius: 50%; background: #10b981; }
-              .btn { width: 100%; padding: 10px; border-radius: 10px; border: none; background: #2563eb; color: #fff; font-weight: 600; font-size: 13px; cursor: pointer; transition: background 0.2s; }
-              .btn:active { background: #1d4ed8; }
-              .footer { margin-top: 14px; font-size: 11px; color: #64748b; text-align: center; }
+              body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 16px; background: #0f172a; color: #f8fafc; }
+              .card { background: #1e293b; border-radius: 12px; padding: 16px; border: 1px solid #dc2626; }
+              h3 { margin: 0 0 8px 0; color: #f87171; font-size: 16px; }
+              p { margin: 6px 0; font-size: 13px; color: #cbd5e1; word-break: break-all; }
+              code { background: #0f172a; padding: 2px 6px; border-radius: 4px; color: #fca5a5; }
             </style>
             </head>
             <body>
             <div class="card">
-              <div class="header">
-                <div class="icon">🧩</div>
-                <div>
-                  <h2>$extName</h2>
-                  <div class="version">v$extVersion • Active Extension</div>
-                </div>
-              </div>
-              <div class="status-badge"><span class="dot"></span> Extension Engine Active</div>
-              <div class="desc">$extDesc</div>
-              <button class="btn" onclick="if(window.chrome&&chrome.runtime){chrome.runtime.sendMessage({type:'EXTENSION_ACTION_CLICKED'},function(r){console.log('Action response',r);});}">Extension Actions Active</button>
-              <div class="footer">Swift Browser WebExtension Host</div>
+              <h3>Extension Page Failed to Load</h3>
+              <p><strong>Extension ID:</strong> <code>$escapedId</code></p>
+              <p><strong>Resource:</strong> <code>$escapedUrl</code></p>
+              <p><strong>Reason:</strong> $escapedReason</p>
             </div>
             </body>
             </html>
-            """.trimIndent()
-            val physicalUrl = ExtensionUrl.toWebViewUrl(extensionId, cleanPath)
-            val baseUrl = physicalUrl.substringBeforeLast("/") + "/"
-            webView.loadDataWithBaseURL(baseUrl, fallbackHtml, "text/html", "UTF-8", physicalUrl)
-        }
+        """.trimIndent()
+        val physicalUrl = ExtensionUrl.toWebViewUrl(extensionId, cleanPath)
+        val baseUrl = physicalUrl.substringBeforeLast("/") + "/"
+        webView.loadDataWithBaseURL(baseUrl, errorHtml, "text/html", "UTF-8", physicalUrl)
     }
 
 
@@ -294,7 +289,7 @@ object ExtensionPageLoader {
             databaseEnabled = true
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
-            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
             useWideViewPort = false
             loadWithOverviewMode = false
             builtInZoomControls = false
@@ -554,9 +549,17 @@ object ExtensionPageLoader {
                                 api = api,
                                 isPrivate = isPrivate,
                                 tabId = tabId,
+                                surfaceType = when (contextType) {
+                                    ExtensionContextType.POPUP -> ExtensionSurfaceType.ACTION_POPUP
+                                    ExtensionContextType.OPTIONS -> ExtensionSurfaceType.OPTIONS_PAGE
+                                    ExtensionContextType.SIDE_PANEL -> ExtensionSurfaceType.SIDE_PANEL
+                                    ExtensionContextType.DEVTOOLS -> ExtensionSurfaceType.DEVTOOLS_PANEL
+                                    else -> null
+                                },
                                 onPageFinishedCallback = onPageFinishedCallback,
                                 onCloseWindow = onCloseWindow,
-                                onFileChooserRequest = onFileChooserRequest
+                                onFileChooserRequest = onFileChooserRequest,
+                                preserveHostClients = preserveHostClients
                             )
                             return true
                         }
@@ -584,12 +587,17 @@ object ExtensionPageLoader {
 
                         val initiator = request.requestHeaders?.get("Origin")
                             ?: request.requestHeaders?.get("Referer")
-                        val interceptedResponse = ExtensionDirectoryResolver.handleExtensionRequest(
-                            context = context,
-                            urlStr = urlStr,
-                            isPrivate = reqPrivate,
-                            initiatorUrlStr = initiator
-                        )
+                        val interceptedResponse = try {
+                            ExtensionDirectoryResolver.handleExtensionRequest(
+                                context = context,
+                                urlStr = urlStr,
+                                isPrivate = reqPrivate,
+                                initiatorUrlStr = initiator
+                            )
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "[EXT_RESOURCE_ERROR] Exception handling $urlStr", t)
+                            null
+                        }
                         if (interceptedResponse != null) {
                             return interceptedResponse
                         } else {
@@ -735,7 +743,7 @@ object ExtensionPageLoader {
                     window.FontFace = function(family, source, descriptors) {
                         var fixedSource = source;
                         if (typeof source === "string") {
-                            fixedSource = source.replace(/(?:chrome-extension|swift-extension):\/\/[a-z0-9._-]+\/[^)'"\s]*/gi, function(m) {
+                            fixedSource = source.replace(/chrome-extension:\/\/[a-z0-9._-]+\/[^)'"\s]*/gi, function(m) {
                                 return rewriteExtUrl(m);
                             });
                         }
