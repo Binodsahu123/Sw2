@@ -98,6 +98,37 @@ class ExtensionIndexedDbStore private constructor(
             ON idb_records (extension_id, db_name, store_name)
             """.trimIndent()
         )
+        ensureUniqueIndexTable(db)
+    }
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        ensureUniqueIndexTable(db)
+    }
+
+    private fun ensureUniqueIndexTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS idb_unique_keys (
+                extension_id TEXT NOT NULL,
+                db_name TEXT NOT NULL,
+                store_name TEXT NOT NULL,
+                index_name TEXT NOT NULL,
+                index_key_json TEXT NOT NULL,
+                primary_key_json TEXT NOT NULL,
+                PRIMARY KEY (extension_id, db_name, store_name, index_name, index_key_json),
+                FOREIGN KEY (extension_id, db_name, store_name)
+                    REFERENCES idb_stores (extension_id, db_name, store_name)
+                    ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS idx_idb_unique_pk
+            ON idb_unique_keys (extension_id, db_name, store_name, primary_key_json)
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -390,10 +421,10 @@ class ExtensionIndexedDbStore private constructor(
                 }
             }
 
-            // Enforce unique indexes atomically before committing
+            // Enforce unique indexes atomically in O(log N) using idb_unique_keys (no O(N^2) table scan).
             val uniqueIndexes = loadStoreIndexes(db, extId, dbName, storeName).filter { it.unique }
+            val pendingUniqueEntries = mutableListOf<Pair<String, String>>()
             if (uniqueIndexes.isNotEmpty()) {
-                val allRecords = loadAllRecords(db, extId, dbName, storeName)
                 for (idx in uniqueIndexes) {
                     val idxKeyPath = parseJsonValue(idx.keyPathJson)
                     val newIdxKey = extractKeyByPath(value, idxKeyPath) ?: continue
@@ -402,17 +433,21 @@ class ExtensionIndexedDbStore private constructor(
                     } else {
                         listOf(newIdxKey)
                     }
-                    for (rec in allRecords) {
-                        if (rec.keyJson == keyJson) continue
-                        val existingIdxVal = extractKeyByPath(rec.value, idxKeyPath) ?: continue
-                        val existingKeys = if (idx.multiEntry && existingIdxVal is JSONArray) {
-                            (0 until existingIdxVal.length()).mapNotNull { existingIdxVal.opt(it)?.takeUnless { v -> v === JSONObject.NULL } }
-                        } else {
-                            listOf(existingIdxVal)
+                    for (nk in newKeys) {
+                        val idxKeyJson = encodeKeyJson(nk)
+                        db.rawQuery(
+                            """
+                            SELECT primary_key_json FROM idb_unique_keys
+                            WHERE extension_id = ? AND db_name = ? AND store_name = ? AND index_name = ? AND index_key_json = ?
+                            LIMIT 1
+                            """.trimIndent(),
+                            arrayOf(extId, dbName, storeName, idx.name, idxKeyJson)
+                        ).use { cursor ->
+                            if (cursor.moveToFirst() && cursor.getString(0) != keyJson) {
+                                throw IllegalStateException("ConstraintError: Unable to add key to index '${idx.name}': at least one key does not satisfy the uniqueness requirements.")
+                            }
                         }
-                        if (newKeys.any { nk -> existingKeys.any { ek -> compareIdbKeys(nk, ek) == 0 } }) {
-                            throw IllegalStateException("ConstraintError: Unable to add key to index '${idx.name}': at least one key does not satisfy the uniqueness requirements.")
-                        }
+                        pendingUniqueEntries.add(idx.name to idxKeyJson)
                     }
                 }
             }
@@ -425,6 +460,24 @@ class ExtensionIndexedDbStore private constructor(
                 put("value_json", valueJson)
             }
             db.insertWithOnConflict("idb_records", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            if (uniqueIndexes.isNotEmpty()) {
+                db.delete(
+                    "idb_unique_keys",
+                    "extension_id = ? AND db_name = ? AND store_name = ? AND primary_key_json = ?",
+                    arrayOf(extId, dbName, storeName, keyJson)
+                )
+                for ((idxName, idxKeyJson) in pendingUniqueEntries) {
+                    val uv = ContentValues().apply {
+                        put("extension_id", extId)
+                        put("db_name", dbName)
+                        put("store_name", storeName)
+                        put("index_name", idxName)
+                        put("index_key_json", idxKeyJson)
+                        put("primary_key_json", keyJson)
+                    }
+                    db.insertWithOnConflict("idb_unique_keys", null, uv, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+            }
             db.setTransactionSuccessful()
             JSONObject().put("key", key ?: JSONObject.NULL)
         } finally {
@@ -535,6 +588,11 @@ class ExtensionIndexedDbStore private constructor(
                         "extension_id = ? AND db_name = ? AND store_name = ? AND key_json = ?",
                         arrayOf(extId, dbName, storeName, rec.keyJson)
                     )
+                    db.delete(
+                        "idb_unique_keys",
+                        "extension_id = ? AND db_name = ? AND store_name = ? AND primary_key_json = ?",
+                        arrayOf(extId, dbName, storeName, rec.keyJson)
+                    )
                 }
             }
             db.setTransactionSuccessful()
@@ -551,6 +609,11 @@ class ExtensionIndexedDbStore private constructor(
             requireStoreMeta(db, extId, dbName, storeName)
             val deleted = db.delete(
                 "idb_records",
+                "extension_id = ? AND db_name = ? AND store_name = ?",
+                arrayOf(extId, dbName, storeName)
+            )
+            db.delete(
+                "idb_unique_keys",
                 "extension_id = ? AND db_name = ? AND store_name = ?",
                 arrayOf(extId, dbName, storeName)
             )
