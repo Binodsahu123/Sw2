@@ -61,6 +61,10 @@ class ExtensionJsBridgeRouter(
         ExtensionIndexedDbStore.getInstance(appCtx)
     }
 
+    private val cacheStore: ExtensionCacheStore by lazy {
+        ExtensionCacheStore.getInstance(appCtx)
+    }
+
     private val appCtx: android.content.Context by lazy {
         context?.applicationContext ?: run {
             val resolved = try {
@@ -244,8 +248,9 @@ class ExtensionJsBridgeRouter(
         }
 
         return when {
-            // Canonical Android SQLite-backed IndexedDB host bridge for headless :v8worker
+            // Canonical Android SQLite-backed IndexedDB & Cache API host bridges for headless :v8worker
             api.startsWith("indexeddb.") -> handleIndexedDbHost(extId, api.removePrefix("indexeddb."), args)
+            api.startsWith("caches.") -> handleCachesHost(extId, api.removePrefix("caches."), args)
 
             // Internal SubtleCrypto host bridge for headless :v8worker (uses real javax.crypto)
             api.startsWith("runtime.crypto.") -> handleSubtleCryptoHost(api.removePrefix("runtime.crypto."), args)
@@ -1586,6 +1591,33 @@ class ExtensionJsBridgeRouter(
             "delete" -> indexedDbStore.deleteRecord(extId, dbName, storeName, query)
             "clear" -> indexedDbStore.clearStore(extId, dbName, storeName)
             else -> throw IllegalArgumentException("Unsupported indexeddb operation: $op")
+        }
+    }
+
+    private fun handleCachesHost(extId: String, op: String, args: JSONArray): Any {
+        val req = args.optJSONObject(0) ?: JSONObject()
+        val cacheName = req.optString("cacheName", "")
+        val url = req.optString("url", "")
+        return when (op) {
+            "open" -> cacheStore.openCache(extId, cacheName)
+            "has" -> JSONObject().put("exists", cacheStore.hasCache(extId, cacheName))
+            "keys" -> cacheStore.listCaches(extId)
+            "deleteCache" -> JSONObject().put("deleted", cacheStore.deleteCache(extId, cacheName))
+            "put" -> cacheStore.putEntry(
+                extId = extId,
+                cacheName = cacheName,
+                url = url,
+                status = req.optInt("status", 200),
+                statusText = req.optString("statusText", "OK"),
+                headersJson = (req.optJSONObject("headers") ?: JSONObject()).toString(),
+                bodyBase64 = req.optString("bodyBase64", "")
+            )
+            "match" -> cacheStore.matchEntry(extId, cacheName, url)
+            "matchAll" -> cacheStore.matchAll(extId, cacheName, url.takeIf { it.isNotEmpty() })
+            "matchGlobal" -> cacheStore.matchAcrossAll(extId, url, cacheName.takeIf { it.isNotEmpty() })
+            "delete" -> JSONObject().put("deleted", cacheStore.deleteEntry(extId, cacheName, url))
+            "entryKeys" -> cacheStore.listKeys(extId, cacheName, url.takeIf { it.isNotEmpty() })
+            else -> throw IllegalArgumentException("Unsupported caches operation: $op")
         }
     }
 }

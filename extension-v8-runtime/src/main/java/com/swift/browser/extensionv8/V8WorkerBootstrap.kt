@@ -4013,35 +4013,54 @@ object V8WorkerBootstrap {
                         };
                     }
 
-                    // Worker CacheStorage & Cache API
+                    // Worker CacheStorage & Cache API (backed by canonical Android SQLite ExtensionCacheStore via caches.*)
                     if (typeof global.caches === 'undefined') {
-                        function __createCacheInstance() {
-                            var entries = [];
-                            function matchReq(reqInput, entryUrl) {
-                                var u = (reqInput && typeof reqInput === 'object' && reqInput.url) ? reqInput.url : String(reqInput || '');
-                                return __resolveFetchUrl(u) === __resolveFetchUrl(entryUrl);
-                            }
+                        function __cacheUrlFromReq(reqInput) {
+                            var u = (reqInput && typeof reqInput === 'object' && reqInput.url) ? reqInput.url : String(reqInput || '');
+                            return __resolveFetchUrl(u);
+                        }
+                        function __cacheEntryToResponse(entry) {
+                            if (!entry) return undefined;
+                            var bytes = __base64ToUint8(entry.bodyBase64 || '');
+                            return new global.Response(bytes, {
+                                status: entry.status || 200,
+                                statusText: entry.statusText || 'OK',
+                                headers: entry.headers || {}
+                            });
+                        }
+                        function __createCacheInstance(cacheName) {
                             return {
                                 match: function(request) {
-                                    for (var i = 0; i < entries.length; i++) {
-                                        if (matchReq(request, entries[i].url)) return Promise.resolve(entries[i].response.clone());
-                                    }
-                                    return Promise.resolve(undefined);
+                                    var resolved = __cacheUrlFromReq(request);
+                                    return __callHost('caches.match', [{ cacheName: cacheName, url: resolved }]).then(function(res) {
+                                        return (res && res.found) ? __cacheEntryToResponse(res.entry) : undefined;
+                                    });
                                 },
                                 matchAll: function(request) {
-                                    var res = [];
-                                    for (var i = 0; i < entries.length; i++) {
-                                        if (!request || matchReq(request, entries[i].url)) res.push(entries[i].response.clone());
-                                    }
-                                    return Promise.resolve(res);
+                                    var payload = { cacheName: cacheName };
+                                    if (request !== undefined && request !== null) payload.url = __cacheUrlFromReq(request);
+                                    return __callHost('caches.matchAll', [payload]).then(function(res) {
+                                        var items = (res && Array.isArray(res.items)) ? res.items : [];
+                                        return items.map(__cacheEntryToResponse);
+                                    });
                                 },
                                 put: function(request, response) {
-                                    var url = (request && typeof request === 'object' && request.url) ? request.url : String(request || '');
-                                    var resolved = __resolveFetchUrl(url);
+                                    var resolved = __cacheUrlFromReq(request);
                                     var cloned = response.clone();
-                                    entries = entries.filter(function(e) { return __resolveFetchUrl(e.url) !== resolved; });
-                                    entries.push({ url: resolved, request: new global.Request(resolved), response: cloned });
-                                    return Promise.resolve();
+                                    return cloned.arrayBuffer().then(function(buf) {
+                                        var hdrs = {};
+                                        if (cloned.headers && typeof cloned.headers.forEach === 'function') {
+                                            cloned.headers.forEach(function(v, k) { hdrs[k] = v; });
+                                        }
+                                        return __callHost('caches.put', [{
+                                            cacheName: cacheName,
+                                            url: resolved,
+                                            status: cloned.status || 200,
+                                            statusText: cloned.statusText || 'OK',
+                                            headers: hdrs,
+                                            bodyBase64: __uint8ToBase64(new Uint8Array(buf))
+                                        }]);
+                                    }).then(function() {});
                                 },
                                 add: function(request) {
                                     var selfCache = this;
@@ -4055,115 +4074,47 @@ object V8WorkerBootstrap {
                                     return Promise.all((requests || []).map(function(r) { return selfCache.add(r); })).then(function() {});
                                 },
                                 delete: function(request) {
-                                    var before = entries.length;
-                                    entries = entries.filter(function(e) { return !matchReq(request, e.url); });
-                                    return Promise.resolve(entries.length !== before);
+                                    var resolved = __cacheUrlFromReq(request);
+                                    return __callHost('caches.delete', [{ cacheName: cacheName, url: resolved }]).then(function(res) {
+                                        return !!(res && res.deleted);
+                                    });
                                 },
-                                keys: function() {
-                                    return Promise.resolve(entries.map(function(e) { return e.request.clone(); }));
+                                keys: function(request) {
+                                    var payload = { cacheName: cacheName };
+                                    if (request !== undefined && request !== null) payload.url = __cacheUrlFromReq(request);
+                                    return __callHost('caches.entryKeys', [payload]).then(function(urls) {
+                                        return (Array.isArray(urls) ? urls : []).map(function(u) { return new global.Request(u); });
+                                    });
                                 }
                             };
-                        }
-                        var __cacheStore = {};
-                        var __cacheHydratePromise = null;
-                        var __cachePersistTimer = null;
-                        function __wrapPersistentCache(raw) {
-                            var origPut = raw.put;
-                            var origDel = raw.delete;
-                            raw.put = function(req, resp) { return origPut.call(raw, req, resp).then(function(v) { __scheduleCachePersist(); return v; }); };
-                            raw.delete = function(req) { return origDel.call(raw, req).then(function(v) { __scheduleCachePersist(); return v; }); };
-                            return raw;
-                        }
-                        function __hydrateCaches() {
-                            if (__cacheHydratePromise) return __cacheHydratePromise;
-                            __cacheHydratePromise = __callHost('storage.local.get', [['__orion_cache_v1']]).then(function(res) {
-                                var saved = res && res.__orion_cache_v1;
-                                if (saved && typeof saved === 'object') {
-                                    Object.keys(saved).forEach(function(cName) {
-                                        var inst = __createCacheInstance();
-                                        var list = Array.isArray(saved[cName]) ? saved[cName] : [];
-                                        list.forEach(function(item) {
-                                            if (item && item.url) {
-                                                inst.put(item.url, new global.Response(item.body || '', {
-                                                    status: item.status || 200,
-                                                    statusText: item.statusText || 'OK',
-                                                    headers: item.headers || {}
-                                                }));
-                                            }
-                                        });
-                                        __cacheStore[cName] = __wrapPersistentCache(inst);
-                                    });
-                                }
-                            }).catch(function() {});
-                            return __cacheHydratePromise;
-                        }
-                        function __scheduleCachePersist() {
-                            if (__cachePersistTimer) return;
-                            __cachePersistTimer = global.setTimeout(function() {
-                                __cachePersistTimer = null;
-                                var dump = {};
-                                var names = Object.keys(__cacheStore);
-                                Promise.all(names.map(function(cName) {
-                                    return __cacheStore[cName].keys().then(function(reqs) {
-                                        return Promise.all(reqs.map(function(r) {
-                                            return __cacheStore[cName].match(r).then(function(resp) {
-                                                if (!resp) return null;
-                                                return resp.clone().text().then(function(bodyText) {
-                                                    var hdrs = {};
-                                                    if (resp.headers && typeof resp.headers.forEach === 'function') {
-                                                        resp.headers.forEach(function(v, k) { hdrs[k] = v; });
-                                                    }
-                                                    return { url: r.url, status: resp.status, statusText: resp.statusText, headers: hdrs, body: bodyText };
-                                                });
-                                            });
-                                        })).then(function(items) {
-                                            dump[cName] = items.filter(Boolean);
-                                        });
-                                    });
-                                })).then(function() {
-                                    __callHost('storage.local.set', [{ __orion_cache_v1: dump }]).catch(function() {});
-                                }).catch(function() {});
-                            }, 250);
                         }
                         global.caches = {
                             open: function(cacheName) {
                                 var k = String(cacheName || '');
-                                return __hydrateCaches().then(function() {
-                                    if (!__cacheStore[k]) {
-                                        __cacheStore[k] = __wrapPersistentCache(__createCacheInstance());
-                                    }
-                                    return __cacheStore[k];
+                                return __callHost('caches.open', [{ cacheName: k }]).then(function() {
+                                    return __createCacheInstance(k);
                                 });
                             },
                             has: function(cacheName) {
-                                return __hydrateCaches().then(function() {
-                                    return Object.prototype.hasOwnProperty.call(__cacheStore, String(cacheName || ''));
+                                return __callHost('caches.has', [{ cacheName: String(cacheName || '') }]).then(function(res) {
+                                    return !!(res && res.exists);
                                 });
                             },
                             keys: function() {
-                                return __hydrateCaches().then(function() {
-                                    return Object.keys(__cacheStore);
+                                return __callHost('caches.keys', [{}]).then(function(res) {
+                                    return Array.isArray(res) ? res : [];
                                 });
                             },
                             delete: function(cacheName) {
-                                var k = String(cacheName || '');
-                                return __hydrateCaches().then(function() {
-                                    var existed = Object.prototype.hasOwnProperty.call(__cacheStore, k);
-                                    delete __cacheStore[k];
-                                    if (existed) __scheduleCachePersist();
-                                    return existed;
+                                return __callHost('caches.deleteCache', [{ cacheName: String(cacheName || '') }]).then(function(res) {
+                                    return !!(res && res.deleted);
                                 });
                             },
                             match: function(request, options) {
-                                return __hydrateCaches().then(function() {
-                                    var names = options && options.cacheName ? [String(options.cacheName)] : Object.keys(__cacheStore);
-                                    function next(i) {
-                                        if (i >= names.length) return Promise.resolve(undefined);
-                                        var c = __cacheStore[names[i]];
-                                        if (!c) return next(i + 1);
-                                        return c.match(request, options).then(function(hit) { return hit !== undefined ? hit : next(i + 1); });
-                                    }
-                                    return next(0);
+                                var payload = { url: __cacheUrlFromReq(request) };
+                                if (options && options.cacheName) payload.cacheName = String(options.cacheName);
+                                return __callHost('caches.matchGlobal', [payload]).then(function(res) {
+                                    return (res && res.found) ? __cacheEntryToResponse(res.entry) : undefined;
                                 });
                             }
                         };
