@@ -1798,6 +1798,43 @@ class ExtensionEngineImpl(
                         || {};
                     const listeners = extEvents[eventName] || [];
                     const payload = data || {};
+                    if (eventName === "runtime.onConnect" || eventName === "runtime.onConnectExternal" || eventName === "runtime.onUserScriptConnect") {
+                        const channelId = payload.channelId || ("ch_" + Date.now());
+                        const portName = payload.name || "";
+                        const sender = (payload.sender && typeof payload.sender === "object")
+                            ? payload.sender
+                            : { id: extId, extensionId: extId };
+                        if (typeof window._extPortConnect === "function") {
+                            window._extPortConnect(channelId, portName, sender);
+                            return;
+                        }
+                    }
+                    if (eventName === "port.onMessage") {
+                        const channelId = payload.channelId || "";
+                        const msg = payload.message !== undefined ? payload.message : payload;
+                        if (channelId && typeof window._extPortMessage === "function") {
+                            window._extPortMessage(channelId, msg);
+                            return;
+                        }
+                    }
+                    if (eventName === "port.onDisconnect") {
+                        const channelId = payload.channelId || "";
+                        if (channelId && typeof window._extPortDisconnect === "function") {
+                            window._extPortDisconnect(channelId);
+                            return;
+                        }
+                    }
+                    if (eventName === "runtime.onMessage" || eventName === "runtime.onMessageExternal" || eventName === "runtime.onUserScriptMessage") {
+                        const msg = payload.message !== undefined ? payload.message : payload;
+                        const sender = (payload.sender && typeof payload.sender === "object")
+                            ? payload.sender
+                            : { id: extId, extensionId: extId };
+                        const cbId = payload.callbackId || payload.messageId || "";
+                        if (typeof window._extOnMessage === "function") {
+                            window._extOnMessage(extId, msg, sender, cbId);
+                            return;
+                        }
+                    }
                     if (eventName === "webRequest.onAuthRequired") {
                         const authReqId = payload.authRequestId || (payload.details && payload.details.requestId) || "";
                         const authDetails = payload.details || payload;
@@ -1857,6 +1894,24 @@ class ExtensionEngineImpl(
                         const changes = payload.changes || {};
                         const areaName = payload.areaName || "local";
                         eventArgs = [changes, areaName];
+                    } else if (eventName === "storage.local.onChanged" || eventName === "storage.sync.onChanged" || eventName === "storage.session.onChanged" || eventName === "storage.managed.onChanged") {
+                        eventArgs = [payload.changes || payload];
+                    } else if (eventName === "windows.onCreated") {
+                        eventArgs = [payload.window || payload];
+                    } else if (eventName === "windows.onRemoved") {
+                        eventArgs = [payload.windowId !== undefined ? payload.windowId : payload];
+                    } else if (eventName === "tabs.onMoved") {
+                        eventArgs = [payload.tabId || 0, payload.moveInfo || payload];
+                    } else if (eventName === "tabs.onAttached") {
+                        eventArgs = [payload.tabId || 0, payload.attachInfo || payload];
+                    } else if (eventName === "tabs.onDetached") {
+                        eventArgs = [payload.tabId || 0, payload.detachInfo || payload];
+                    } else if (eventName === "tabs.onHighlighted") {
+                        eventArgs = [payload.highlightInfo || payload];
+                    } else if (eventName === "tabs.onReplaced") {
+                        eventArgs = [payload.addedTabId || 0, payload.removedTabId || 0];
+                    } else if (eventName === "tabs.onZoomChange") {
+                        eventArgs = [payload.zoomChangeInfo || payload];
                     } else if (eventName === "webNavigation.onCompleted" || eventName === "webNavigation.onHistoryStateUpdated" || eventName === "webNavigation.onBeforeNavigate" || eventName === "webNavigation.onCommitted" || eventName === "webNavigation.onDOMContentLoaded" || eventName === "webNavigation.onErrorOccurred") {
                         eventArgs = [payload.details || payload];
                     } else if (eventName === "alarms.onAlarm") {
