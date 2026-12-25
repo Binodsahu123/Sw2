@@ -586,7 +586,13 @@ object V8WorkerBootstrap {
                                             });
                                         }
                                     } catch (e) {
-                                        console.error('Event listener error: ' + (e.stack || e.message || e));
+                                        var __argTypes = '';
+                                        try {
+                                            __argTypes = args.map(function(a) {
+                                                return a === undefined ? 'undefined' : (a === null ? 'null' : (Array.isArray(a) ? 'array' : typeof a));
+                                            }).join(',');
+                                        } catch (_) {}
+                                        console.error('Event listener error [' + (eventName || 'unknown') + '] args=(' + __argTypes + '): ' + (e && (e.stack || e.message) ? (e.stack || e.message) : e));
                                     }
                                 }
                                 return asyncExpected;
@@ -4760,23 +4766,30 @@ object V8WorkerBootstrap {
                         }
 
                         if (eventName === 'tabs.onUpdated') {
-                            return global.chrome.tabs.onUpdated._dispatch(payload ? payload.tabId : 0, payload ? payload.changeInfo : {}, payload ? payload.tab : {});
+                            var updTabId = (payload && payload.tabId !== undefined) ? payload.tabId : 0;
+                            var updChangeInfo = (payload && payload.changeInfo && typeof payload.changeInfo === 'object') ? payload.changeInfo : {};
+                            var updTab = (payload && payload.tab && typeof payload.tab === 'object') ? payload.tab : {};
+                            return global.chrome.tabs.onUpdated._dispatch(updTabId, updChangeInfo, updTab);
                         }
 
                         if (eventName === 'tabs.onCreated') {
-                            return global.chrome.tabs.onCreated._dispatch(payload ? payload.tab : {});
+                            var createdTab = (payload && payload.tab && typeof payload.tab === 'object') ? payload.tab : (payload || {});
+                            return global.chrome.tabs.onCreated._dispatch(createdTab);
                         }
 
                         if (eventName === 'tabs.onRemoved') {
-                            return global.chrome.tabs.onRemoved._dispatch(payload ? payload.tabId : 0, payload ? payload.removeInfo : {});
+                            var remTabId = (payload && payload.tabId !== undefined) ? payload.tabId : 0;
+                            var remInfo = (payload && payload.removeInfo && typeof payload.removeInfo === 'object') ? payload.removeInfo : {};
+                            return global.chrome.tabs.onRemoved._dispatch(remTabId, remInfo);
                         }
 
                         if (eventName === 'tabs.onActivated') {
-                            return global.chrome.tabs.onActivated._dispatch(payload || {});
+                            return global.chrome.tabs.onActivated._dispatch(payload && typeof payload === 'object' ? payload : {});
                         }
 
                         if (eventName === 'action.onClicked') {
-                            return global.chrome.action.onClicked._dispatch(payload ? payload.tab : {});
+                            var clickedTab = (payload && payload.tab && typeof payload.tab === 'object') ? payload.tab : (payload || {});
+                            return global.chrome.action.onClicked._dispatch(clickedTab);
                         }
 
                         // Generic Chrome event objects (history, downloads, bookmarks,
