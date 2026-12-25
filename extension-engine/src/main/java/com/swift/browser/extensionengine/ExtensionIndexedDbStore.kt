@@ -149,7 +149,9 @@ class ExtensionIndexedDbStore private constructor(
                     put("db_name", dbName)
                     put("version", 0L)
                 }
-                db.insertWithOnConflict("idb_databases", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                // Never use CONFLICT_REPLACE on idb_databases: SQLite REPLACE deletes the parent row
+                // and triggers ON DELETE CASCADE, wiping all idb_stores/idb_indexes/idb_records.
+                db.insertWithOnConflict("idb_databases", null, values, SQLiteDatabase.CONFLICT_IGNORE)
             }
 
             val upgraded = targetVersion > oldVersion
@@ -169,14 +171,27 @@ class ExtensionIndexedDbStore private constructor(
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val values = ContentValues().apply {
-                put("extension_id", extId)
-                put("db_name", dbName)
-                put("version", version.coerceAtLeast(1L))
+            val safeVer = version.coerceAtLeast(1L)
+            val updateValues = ContentValues().apply {
+                put("version", safeVer)
             }
-            db.insertWithOnConflict("idb_databases", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            // Use UPDATE instead of CONFLICT_REPLACE so ON DELETE CASCADE never wipes child stores/records.
+            val updated = db.update(
+                "idb_databases",
+                updateValues,
+                "extension_id = ? AND db_name = ?",
+                arrayOf(extId, dbName)
+            )
+            if (updated == 0) {
+                val insertValues = ContentValues().apply {
+                    put("extension_id", extId)
+                    put("db_name", dbName)
+                    put("version", safeVer)
+                }
+                db.insertWithOnConflict("idb_databases", null, insertValues, SQLiteDatabase.CONFLICT_IGNORE)
+            }
             db.setTransactionSuccessful()
-            JSONObject().put("committed", true).put("version", version.coerceAtLeast(1L))
+            JSONObject().put("committed", true).put("version", safeVer)
         } finally {
             db.endTransaction()
         }

@@ -4575,6 +4575,7 @@ object V8WorkerBootstrap {
                             });
                             return storeObj;
                         }
+                        var __idbOpenQueues = {};
                         global.indexedDB = Object.assign(Object.create(global.IDBFactory.prototype), {
                             cmp: __idbCmp,
                             databases: function() {
@@ -4600,7 +4601,10 @@ object V8WorkerBootstrap {
                                 var payload = { dbName: dbName };
                                 if (version !== undefined) payload.version = Number(version);
                                 var req = new global.IDBOpenDBRequest();
-                                __callHost('indexeddb.open', [payload]).then(function(res) {
+                                var prevOpen = __idbOpenQueues[dbName] || Promise.resolve();
+                                var thisOpen = prevOpen.then(function() {
+                                    return __callHost('indexeddb.open', [payload]).then(function(res) {
+                                        return new Promise(function(resolveOpen) {
                                     var storesMap = {};
                                     var rawStores = (res && Array.isArray(res.stores)) ? res.stores : [];
                                     for (var i = 0; i < rawStores.length; i++) {
@@ -4738,6 +4742,7 @@ object V8WorkerBootstrap {
                                                 upgTx.dispatchEvent({ type: 'error', target: upgTx, currentTarget: upgTx });
                                                 req.error = upgTx._hadError;
                                                 req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
+                                                resolveOpen();
                                                 return;
                                             }
                                             return __callHost('indexeddb.commitUpgrade', [{
@@ -4747,6 +4752,7 @@ object V8WorkerBootstrap {
                                                 req.transaction = null;
                                                 upgTx.dispatchEvent({ type: 'complete', target: upgTx, currentTarget: upgTx });
                                                 req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
+                                                resolveOpen();
                                             }).catch(function(err) {
                                                 var domErr = __idbToDomError(err);
                                                 req.transaction = null;
@@ -4754,15 +4760,24 @@ object V8WorkerBootstrap {
                                                 upgTx.dispatchEvent({ type: 'error', target: upgTx, currentTarget: upgTx });
                                                 req.error = domErr;
                                                 req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
+                                                resolveOpen();
                                             });
                                         });
                                     } else {
                                         req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
+                                        resolveOpen();
                                     }
-                                }).catch(function(err) {
-                                    req.error = __idbToDomError(err);
-                                    req.readyState = 'done';
-                                    req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
+                                    }); // new Promise(resolveOpen)
+                                    }).catch(function(err) {
+                                        req.error = __idbToDomError(err);
+                                        req.readyState = 'done';
+                                        req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
+                                    });
+                                });
+                                __idbOpenQueues[dbName] = thisOpen.then(function() {
+                                    if (__idbOpenQueues[dbName] === thisOpen) delete __idbOpenQueues[dbName];
+                                }, function() {
+                                    if (__idbOpenQueues[dbName] === thisOpen) delete __idbOpenQueues[dbName];
                                 });
                                 return req;
                             }
