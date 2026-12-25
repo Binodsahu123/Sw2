@@ -57,6 +57,10 @@ class ExtensionJsBridgeRouter(
     private val proxyAdapter: ExtensionProxyAdapter? = null,
     private val fontSettingsAdapter: ExtensionFontSettingsAdapter? = null
 ) {
+    private val webViewIdbProxy: WebViewIndexedDbProxy by lazy {
+        WebViewIndexedDbProxy.getInstance(appCtx)
+    }
+
     private val indexedDbStore: ExtensionIndexedDbStore by lazy {
         ExtensionIndexedDbStore.getInstance(appCtx)
     }
@@ -1514,6 +1518,18 @@ class ExtensionJsBridgeRouter(
 
     private fun handleIndexedDbHost(extId: String, op: String, args: JSONArray): Any {
         val req = args.optJSONObject(0) ?: JSONObject()
+        // Primary: execute on real Android System WebView (Chromium Blink + LevelDB) IndexedDB.
+        // Fallback: SQLite ExtensionIndexedDbStore only if WebView proxy cannot initialize (e.g. JVM tests).
+        try {
+            return webViewIdbProxy.dispatch(extId, op, req)
+        } catch (t: Throwable) {
+            val msg = t.message.orEmpty()
+            val isProxyInfraFailure = msg.startsWith("WEBVIEW_IDB_PROXY_UNAVAILABLE") ||
+                msg.startsWith("WEBVIEW_IDB_PROXY_INIT_TIMEOUT") ||
+                t is NoClassDefFoundError ||
+                t is UnsatisfiedLinkError
+            if (!isProxyInfraFailure) throw t
+        }
         val dbName = req.optString("dbName", "")
         val storeName = req.optString("storeName", "")
         val indexName = req.optString("indexName", "").takeIf { it.isNotEmpty() }
