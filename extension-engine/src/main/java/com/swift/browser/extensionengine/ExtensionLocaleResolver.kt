@@ -127,4 +127,66 @@ object ExtensionLocaleResolver {
             messagesMap[lookupKey] ?: match.value
         }
     }
+
+    /**
+     * Recursively expands all `__MSG_<key>__` placeholders inside a manifest JSON string
+     * so `chrome.runtime.getManifest()` returns localized values just like Chromium.
+     */
+    fun resolveManifestJson(
+        manifestJson: String,
+        messagesJson: String
+    ): String {
+        if (manifestJson.isBlank() || !manifestJson.contains("__MSG_")) return manifestJson
+        val messagesMap = try {
+            val root = JSONObject(stripUtf8Bom(messagesJson))
+            val map = HashMap<String, String>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val msg = root.optJSONObject(key)?.optString("message", "").orEmpty()
+                if (msg.isNotBlank()) {
+                    map[key.lowercase(Locale.ROOT)] = msg
+                }
+            }
+            map
+        } catch (_: Exception) {
+            return manifestJson
+        }
+        if (messagesMap.isEmpty()) return manifestJson
+
+        fun expandString(raw: String): String {
+            if (!raw.contains("__MSG_")) return raw
+            return MSG_PLACEHOLDER_REGEX.replace(raw) { match ->
+                val lookupKey = match.groupValues[1].lowercase(Locale.ROOT)
+                messagesMap[lookupKey] ?: match.value
+            }
+        }
+
+        fun expandNode(node: Any?): Any? = when (node) {
+            is String -> expandString(node)
+            is JSONObject -> {
+                val out = JSONObject()
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    out.put(k, expandNode(node.opt(k)))
+                }
+                out
+            }
+            is org.json.JSONArray -> {
+                val out = org.json.JSONArray()
+                for (i in 0 until node.length()) {
+                    out.put(expandNode(node.opt(i)))
+                }
+                out
+            }
+            else -> node
+        }
+
+        return try {
+            (expandNode(JSONObject(stripUtf8Bom(manifestJson))) as JSONObject).toString()
+        } catch (_: Exception) {
+            manifestJson
+        }
+    }
 }

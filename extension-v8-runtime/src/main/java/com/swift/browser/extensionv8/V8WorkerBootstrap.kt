@@ -633,7 +633,27 @@ object V8WorkerBootstrap {
                                 return 'chrome-extension://' + extId + '/' + (path ? String(path).replace(/^\/+/, '') : '');
                             },
                             getManifest: function() {
-                                try { return JSON.parse(__manifestJson); } catch (e) { return {}; }
+                                try {
+                                    var m = JSON.parse(__manifestJson);
+                                    var expand = function(val) {
+                                        if (typeof val === 'string') {
+                                            if (val.indexOf('__MSG_') === -1) return val;
+                                            return val.replace(/__MSG_([A-Za-z0-9_@]+)__/g, function(full, key) {
+                                                var resolved = (global.chrome && global.chrome.i18n && typeof global.chrome.i18n.getMessage === 'function')
+                                                    ? global.chrome.i18n.getMessage(key) : '';
+                                                return resolved || full;
+                                            });
+                                        }
+                                        if (Array.isArray(val)) return val.map(expand);
+                                        if (val && typeof val === 'object') {
+                                            var out = {};
+                                            Object.keys(val).forEach(function(k) { out[k] = expand(val[k]); });
+                                            return out;
+                                        }
+                                        return val;
+                                    };
+                                    return expand(m);
+                                } catch (e) { return {}; }
                             },
                             getVersion: function() {
                                 try { var m = JSON.parse(__manifestJson); return m.version || ''; } catch (e) { return ''; }

@@ -1623,11 +1623,15 @@ class ExtensionEngineImpl(
 
     private fun compileBootstrapScriptUncached(extensionId: String): String {
         val ext = registry.getExtension(extensionId)
-        val manifestJsonSafe = bootstrapManifestOverrides[extensionId]
+        val messagesJsonSafe = loadExtensionMessagesJson(extensionId)
+        val rawManifestJsonSafe = bootstrapManifestOverrides[extensionId]
             ?: ext?.manifestJson
             ?: "{}"
+        val manifestJsonSafe = ExtensionLocaleResolver.resolveManifestJson(
+            manifestJson = rawManifestJsonSafe,
+            messagesJson = messagesJsonSafe
+        )
         val quotedManifest = org.json.JSONObject.quote(manifestJsonSafe)
-        val messagesJsonSafe = loadExtensionMessagesJson(extensionId)
         val quotedMessages = org.json.JSONObject.quote(messagesJsonSafe)
 
         val domUtils = domBridge.compileDomUtilities()

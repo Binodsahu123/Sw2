@@ -582,9 +582,13 @@ class V8ServiceWorkerBackend(
                     val messagesJson = runCatching {
                         ExtensionLocaleResolver.loadMessagesJson(extDir, parsedExtension.defaultLocale)
                     }.getOrDefault("{}")
+                    val localizedManifestJson = ExtensionLocaleResolver.resolveManifestJson(
+                        manifestJson = parsedExtension.manifestJson,
+                        messagesJson = messagesJson
+                    )
                     val workerBootstrap = V8WorkerBootstrap.buildDefaultBootstrapScript(
                         extensionId = extensionId,
-                        manifestJson = parsedExtension.manifestJson,
+                        manifestJson = localizedManifestJson,
                         messagesJson = messagesJson
                     )
                     val extensionRootPath = extDir.canonicalPath
@@ -601,7 +605,7 @@ class V8ServiceWorkerBackend(
                         extensionId = extensionId,
                         permissionsJson = permissionsJson,
                         hostPatternsJson = hostPatternsJson,
-                        manifestJson = parsedExtension.manifestJson,
+                        manifestJson = localizedManifestJson,
                         messagesJson = messagesJson,
                         blockedHostPatternsJson = blockedHostsJson,
                         blockedPermissionsJson = blockedPermsJson
@@ -702,9 +706,13 @@ class V8ServiceWorkerBackend(
             val messagesJson = runCatching {
                 ExtensionLocaleResolver.loadMessagesJson(extDir, parsedExtension.defaultLocale)
             }.getOrDefault("{}")
+            val localizedManifestJson = ExtensionLocaleResolver.resolveManifestJson(
+                manifestJson = parsedExtension.manifestJson,
+                messagesJson = messagesJson
+            )
             val workerBootstrap = V8WorkerBootstrap.buildDefaultBootstrapScript(
                 extensionId = extensionId,
-                manifestJson = parsedExtension.manifestJson,
+                manifestJson = localizedManifestJson,
                 messagesJson = messagesJson
             )
 
@@ -723,7 +731,7 @@ class V8ServiceWorkerBackend(
                 extensionId = extensionId,
                 permissionsJson = permissionsJson,
                 hostPatternsJson = hostPatternsJson,
-                manifestJson = parsedExtension.manifestJson,
+                manifestJson = localizedManifestJson,
                 messagesJson = messagesJson,
                 blockedHostPatternsJson = blockedHostsJson,
                 blockedPermissionsJson = blockedPermsJson
