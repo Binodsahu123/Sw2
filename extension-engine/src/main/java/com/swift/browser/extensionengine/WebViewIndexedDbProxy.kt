@@ -243,7 +243,151 @@ class WebViewIndexedDbProxy private constructor(
             (function() {
               'use strict';
               var dbs = Object.create(null); // prefixedName -> IDBDatabase
-              var pendingMeta = Object.create(null); // prefixedName -> logical logical version tracker
+              var pendingMeta = Object.create(null); // prefixedName -> logical version tracker
+              var cryptoKeys = Object.create(null); // extId -> { keyId: CryptoKey }
+              var cryptoKeySeq = 0;
+
+              function getExtKeyMap(extId) {
+                if (!cryptoKeys[extId]) cryptoKeys[extId] = Object.create(null);
+                return cryptoKeys[extId];
+              }
+
+              function storeCryptoKey(extId, key) {
+                var id = 'ck_' + (++cryptoKeySeq);
+                getExtKeyMap(extId)[id] = key;
+                return {
+                  __keyId: id,
+                  type: key.type,
+                  extractable: !!key.extractable,
+                  algorithm: key.algorithm,
+                  usages: Array.isArray(key.usages) ? key.usages.slice() : []
+                };
+              }
+
+              function getCryptoKey(extId, keyId) {
+                var map = cryptoKeys[extId];
+                var key = map && map[String(keyId || '')];
+                if (!key) throw new DOMException('CryptoKey handle not found or expired', 'InvalidAccessError');
+                return key;
+              }
+
+              function b64ToBuf(b64) {
+                if (!b64) return new Uint8Array(0).buffer;
+                var bin = atob(b64);
+                var bytes = new Uint8Array(bin.length);
+                for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                return bytes.buffer;
+              }
+
+              function bufToB64(buf) {
+                var bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf || 0);
+                var s = '';
+                for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+                return btoa(s);
+              }
+
+              function hydrateCryptoAlg(extId, alg) {
+                if (typeof alg === 'string') return alg;
+                if (!alg || typeof alg !== 'object') return alg;
+                var out = Object.assign({}, alg);
+                if (typeof out.ivBase64 === 'string') { out.iv = b64ToBuf(out.ivBase64); delete out.ivBase64; }
+                if (typeof out.counterBase64 === 'string') { out.counter = b64ToBuf(out.counterBase64); delete out.counterBase64; }
+                if (typeof out.saltBase64 === 'string') { out.salt = b64ToBuf(out.saltBase64); delete out.saltBase64; }
+                if (typeof out.infoBase64 === 'string') { out.info = b64ToBuf(out.infoBase64); delete out.infoBase64; }
+                if (typeof out.labelBase64 === 'string') { out.label = b64ToBuf(out.labelBase64); delete out.labelBase64; }
+                if (typeof out.additionalDataBase64 === 'string') { out.additionalData = b64ToBuf(out.additionalDataBase64); delete out.additionalDataBase64; }
+                if (typeof out.publicKeyId === 'string') { out.public = getCryptoKey(extId, out.publicKeyId); delete out.publicKeyId; }
+                return out;
+              }
+
+              async function handleCryptoOp(extId, subOp, req) {
+                if (!window.crypto || !window.crypto.subtle) {
+                  throw new DOMException('SubtleCrypto unavailable in WebView context', 'NotSupportedError');
+                }
+                var subtle = window.crypto.subtle;
+                var alg = hydrateCryptoAlg(extId, req.algorithm);
+
+                if (subOp === 'digest') {
+                  var dOut = await subtle.digest(alg, b64ToBuf(req.dataBase64));
+                  return { dataBase64: bufToB64(dOut) };
+                }
+                if (subOp === 'generateKey') {
+                  var gen = await subtle.generateKey(alg, !!req.extractable, req.keyUsages || []);
+                  if (gen && gen.publicKey && gen.privateKey) {
+                    return {
+                      isKeyPair: true,
+                      publicKey: storeCryptoKey(extId, gen.publicKey),
+                      privateKey: storeCryptoKey(extId, gen.privateKey)
+                    };
+                  }
+                  return { isKeyPair: false, key: storeCryptoKey(extId, gen) };
+                }
+                if (subOp === 'importKey') {
+                  var keyData = (req.format === 'jwk') ? req.keyData : b64ToBuf(req.keyDataBase64);
+                  var imported = await subtle.importKey(req.format, keyData, alg, !!req.extractable, req.keyUsages || []);
+                  return storeCryptoKey(extId, imported);
+                }
+                if (subOp === 'exportKey') {
+                  var ek = getCryptoKey(extId, req.keyId);
+                  var exported = await subtle.exportKey(req.format, ek);
+                  if (req.format === 'jwk') return { jwk: exported };
+                  return { dataBase64: bufToB64(exported) };
+                }
+                if (subOp === 'encrypt') {
+                  var encKey = getCryptoKey(extId, req.keyId);
+                  var encOut = await subtle.encrypt(alg, encKey, b64ToBuf(req.dataBase64));
+                  return { dataBase64: bufToB64(encOut) };
+                }
+                if (subOp === 'decrypt') {
+                  var decKey = getCryptoKey(extId, req.keyId);
+                  var decOut = await subtle.decrypt(alg, decKey, b64ToBuf(req.dataBase64));
+                  return { dataBase64: bufToB64(decOut) };
+                }
+                if (subOp === 'sign') {
+                  var signKey = getCryptoKey(extId, req.keyId);
+                  var sigOut = await subtle.sign(alg, signKey, b64ToBuf(req.dataBase64));
+                  return { dataBase64: bufToB64(sigOut) };
+                }
+                if (subOp === 'verify') {
+                  var verKey = getCryptoKey(extId, req.keyId);
+                  var valid = await subtle.verify(alg, verKey, b64ToBuf(req.signatureBase64), b64ToBuf(req.dataBase64));
+                  return { valid: !!valid };
+                }
+                if (subOp === 'deriveBits') {
+                  var baseBitsKey = getCryptoKey(extId, req.baseKeyId);
+                  var bitsOut = await subtle.deriveBits(alg, baseBitsKey, Number(req.length || 256));
+                  return { dataBase64: bufToB64(bitsOut) };
+                }
+                if (subOp === 'deriveKey') {
+                  var baseDeriveKey = getCryptoKey(extId, req.baseKeyId);
+                  var derivedKeyType = hydrateCryptoAlg(extId, req.derivedKeyType);
+                  var dk = await subtle.deriveKey(alg, baseDeriveKey, derivedKeyType, !!req.extractable, req.keyUsages || []);
+                  return storeCryptoKey(extId, dk);
+                }
+                if (subOp === 'wrapKey') {
+                  var wrapTarget = getCryptoKey(extId, req.keyId);
+                  var wrappingKey = getCryptoKey(extId, req.wrappingKeyId);
+                  var wrapAlg = hydrateCryptoAlg(extId, req.wrapAlgorithm);
+                  var wrapped = await subtle.wrapKey(req.format, wrapTarget, wrappingKey, wrapAlg);
+                  return { dataBase64: bufToB64(wrapped) };
+                }
+                if (subOp === 'unwrapKey') {
+                  var unwrappingKey = getCryptoKey(extId, req.unwrappingKeyId);
+                  var unwrapAlg = hydrateCryptoAlg(extId, req.unwrapAlgorithm);
+                  var unwrappedKeyAlg = hydrateCryptoAlg(extId, req.unwrappedKeyAlgorithm);
+                  var uk = await subtle.unwrapKey(
+                    req.format,
+                    b64ToBuf(req.wrappedKeyBase64),
+                    unwrappingKey,
+                    unwrapAlg,
+                    unwrappedKeyAlg,
+                    !!req.extractable,
+                    req.keyUsages || []
+                  );
+                  return storeCryptoKey(extId, uk);
+                }
+                throw new DOMException('Unsupported crypto operation: ' + subOp, 'NotSupportedError');
+              }
 
               function send(obj) {
                 var json = JSON.stringify(obj);
@@ -390,7 +534,12 @@ class WebViewIndexedDbProxy private constructor(
                     .map(function(n) { return { name: n.slice(pfx.length), version: pendingMeta[n] || dbs[n].version || 1 }; });
                 }
 
+                if (op.indexOf('crypto.') === 0) {
+                  return await handleCryptoOp(extId, op.slice(7), req);
+                }
+
                 if (op === 'deleteAllForExtension') {
+                  delete cryptoKeys[extId];
                   var delPfx = prefixFor(extId);
                   var toDelete = Object.keys(dbs).filter(function(n) { return n.indexOf(delPfx) === 0; });
                   if (typeof indexedDB.databases === 'function') {

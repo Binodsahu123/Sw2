@@ -2307,209 +2307,153 @@ object V8WorkerBootstrap {
                         };
                     }
                     if (typeof global.crypto.subtle === 'undefined') {
-                        function __normAlgObj(alg) {
-                            return typeof alg === 'string' ? { name: alg } : Object.assign({}, alg || {});
+                        function __serializeCryptoAlg(alg) {
+                            if (typeof alg === 'string' || !alg || typeof alg !== 'object') return alg;
+                            var out = {};
+                            Object.keys(alg).forEach(function(k) {
+                                var v = alg[k];
+                                if (k === 'iv' || k === 'counter' || k === 'salt' || k === 'info' || k === 'label' || k === 'additionalData') {
+                                    out[k + 'Base64'] = __uint8ToBase64(__toUint8(v));
+                                } else if (k === 'public' && v && v.__keyId) {
+                                    out.publicKeyId = v.__keyId;
+                                } else {
+                                    out[k] = v;
+                                }
+                            });
+                            return out;
                         }
-                        function __base64UrlEncode(bytes) {
-                            return __uint8ToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+                        function __cryptoErrorFromHost(err) {
+                            var msg = (err && err.message) ? String(err.message) : String(err || 'OperationError');
+                            var m = msg.match(/^([A-Za-z]+Error):\s*/);
+                            if (m) return new global.DOMException(msg.slice(m[0].length), m[1]);
+                            return err instanceof Error ? err : new global.DOMException(msg, 'OperationError');
                         }
-                        function __base64UrlDecode(str) {
-                            var s = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
-                            while (s.length % 4) s += '=';
-                            return __base64ToUint8(s);
+                        function __cryptoCall(op, payload) {
+                            return __callHost('runtime.crypto.' + op, [payload]).catch(function(err) {
+                                throw __cryptoErrorFromHost(err);
+                            });
                         }
-                        function __makeCryptoKey(algObj, rawBytes, extractable, keyUsages, keyType) {
-                            return {
-                                type: keyType || 'secret',
-                                extractable: !!extractable,
-                                algorithm: algObj,
-                                usages: Array.isArray(keyUsages) ? keyUsages.slice() : [],
-                                _raw: rawBytes ? new Uint8Array(rawBytes) : new Uint8Array(0)
-                            };
-                        }
-                        function __hashName(h) {
-                            return String((typeof h === 'string' ? h : (h && h.name)) || 'SHA-256').toUpperCase();
-                        }
-                        function __jwkAlgForKey(algObj) {
-                            var n = String((algObj && algObj.name) || '').toUpperCase();
-                            var len = Number((algObj && algObj.length) || 256);
-                            if (n === 'AES-GCM') return 'A' + len + 'GCM';
-                            if (n === 'AES-CBC') return 'A' + len + 'CBC';
-                            if (n === 'HMAC') return 'HS' + __hashName(algObj.hash).replace('SHA-', '');
-                            return undefined;
+                        function __requireKeyId(key) {
+                            if (!key || !key.__keyId) throw new global.DOMException('Invalid CryptoKey handle', 'InvalidAccessError');
+                            return key.__keyId;
                         }
                         global.crypto.subtle = {
                             digest: function(algorithm, data) {
-                                return new Promise(function(resolve, reject) {
-                                    try {
-                                        resolve(__hashByName(algorithm, __toUint8(data)).buffer);
-                                    } catch (e) { reject(e); }
-                                });
+                                return __cryptoCall('digest', {
+                                    algorithm: __serializeCryptoAlg(algorithm),
+                                    dataBase64: __uint8ToBase64(__toUint8(data))
+                                }).then(function(res) { return __base64ToUint8((res && res.dataBase64) || '').buffer; });
                             },
                             generateKey: function(algorithm, extractable, keyUsages) {
-                                return new Promise(function(resolve, reject) {
-                                    try {
-                                        var algObj = __normAlgObj(algorithm);
-                                        var name = String(algObj.name || '').toUpperCase();
-                                        if (name === 'AES-GCM' || name === 'AES-CBC') {
-                                            var bits = Number(algObj.length || 256);
-                                            if (bits !== 128 && bits !== 192 && bits !== 256) {
-                                                throw new DOMException('Invalid AES key length: ' + bits, 'OperationError');
-                                            }
-                                            var aesRaw = new Uint8Array(bits / 8);
-                                            global.crypto.getRandomValues(aesRaw);
-                                            algObj.length = bits;
-                                            resolve(__makeCryptoKey(algObj, aesRaw, extractable, keyUsages, 'secret'));
-                                        } else if (name === 'HMAC') {
-                                            var hName = __hashName(algObj.hash);
-                                            var hmacBits = Number(algObj.length || (hName === 'SHA-512' ? 1024 : 512));
-                                            var hmacRaw = new Uint8Array(Math.ceil(hmacBits / 8));
-                                            global.crypto.getRandomValues(hmacRaw);
-                                            algObj.hash = { name: hName };
-                                            algObj.length = hmacBits;
-                                            resolve(__makeCryptoKey(algObj, hmacRaw, extractable, keyUsages, 'secret'));
-                                        } else {
-                                            throw new DOMException('Unsupported generateKey algorithm: ' + name, 'NotSupportedError');
-                                        }
-                                    } catch (e) { reject(e); }
+                                return __cryptoCall('generateKey', {
+                                    algorithm: __serializeCryptoAlg(algorithm),
+                                    extractable: !!extractable,
+                                    keyUsages: Array.isArray(keyUsages) ? keyUsages.slice() : []
+                                }).then(function(res) {
+                                    return (res && res.isKeyPair)
+                                        ? { publicKey: res.publicKey, privateKey: res.privateKey }
+                                        : (res && res.key);
                                 });
                             },
                             importKey: function(format, keyData, algorithm, extractable, keyUsages) {
-                                return new Promise(function(resolve, reject) {
-                                    try {
-                                        var algObj = __normAlgObj(algorithm);
-                                        var fmt = String(format || '').toLowerCase();
-                                        var raw;
-                                        if (fmt === 'raw') {
-                                            raw = __toUint8(keyData);
-                                        } else if (fmt === 'jwk') {
-                                            if (!keyData || typeof keyData !== 'object' || typeof keyData.k !== 'string') {
-                                                throw new DOMException('Invalid JWK key data', 'DataError');
-                                            }
-                                            raw = __base64UrlDecode(keyData.k);
-                                        } else {
-                                            throw new DOMException('Unsupported importKey format: ' + format, 'NotSupportedError');
-                                        }
-                                        var upperName = String(algObj.name || '').toUpperCase();
-                                        if ((upperName === 'AES-GCM' || upperName === 'AES-CBC') && !algObj.length) {
-                                            algObj.length = raw.byteLength * 8;
-                                        }
-                                        resolve(__makeCryptoKey(algObj, raw, extractable, keyUsages, 'secret'));
-                                    } catch (e) { reject(e); }
-                                });
+                                var fmt = String(format || '').toLowerCase();
+                                var payload = {
+                                    format: fmt,
+                                    algorithm: __serializeCryptoAlg(algorithm),
+                                    extractable: !!extractable,
+                                    keyUsages: Array.isArray(keyUsages) ? keyUsages.slice() : []
+                                };
+                                if (fmt === 'jwk') payload.keyData = keyData;
+                                else payload.keyDataBase64 = __uint8ToBase64(__toUint8(keyData));
+                                return __cryptoCall('importKey', payload);
                             },
                             exportKey: function(format, key) {
-                                return new Promise(function(resolve, reject) {
-                                    try {
-                                        if (!key || !key.extractable) {
-                                            throw new DOMException('Key is not extractable', 'InvalidAccessError');
-                                        }
-                                        var raw = key._raw ? new Uint8Array(key._raw) : new Uint8Array(0);
-                                        var fmt = String(format || '').toLowerCase();
-                                        if (fmt === 'raw') {
-                                            resolve(raw.buffer);
-                                        } else if (fmt === 'jwk') {
-                                            var jwk = {
-                                                kty: 'oct',
-                                                k: __base64UrlEncode(raw),
-                                                ext: true,
-                                                key_ops: Array.isArray(key.usages) ? key.usages.slice() : []
-                                            };
-                                            var jwkAlg = __jwkAlgForKey(key.algorithm);
-                                            if (jwkAlg) jwk.alg = jwkAlg;
-                                            resolve(jwk);
-                                        } else {
-                                            throw new DOMException('Unsupported exportKey format: ' + format, 'NotSupportedError');
-                                        }
-                                    } catch (e) { reject(e); }
-                                });
+                                try {
+                                    var fmt = String(format || '').toLowerCase();
+                                    return __cryptoCall('exportKey', { format: fmt, keyId: __requireKeyId(key) }).then(function(res) {
+                                        return (fmt === 'jwk') ? (res && res.jwk) : __base64ToUint8((res && res.dataBase64) || '').buffer;
+                                    });
+                                } catch (e) { return Promise.reject(e); }
                             },
                             encrypt: function(algorithm, key, data) {
-                                var algObj = __normAlgObj(algorithm);
-                                var algName = String(algObj.name || '').toUpperCase();
-                                if (algName !== 'AES-GCM' && algName !== 'AES-CBC') {
-                                    return Promise.reject(new DOMException('Unsupported encrypt algorithm: ' + algName, 'NotSupportedError'));
-                                }
-                                var payload = {
-                                    algorithm: algName,
-                                    keyBase64: __uint8ToBase64((key && key._raw) || new Uint8Array(0)),
-                                    ivBase64: __uint8ToBase64(__toUint8(algObj.iv || new Uint8Array(0))),
-                                    dataBase64: __uint8ToBase64(__toUint8(data))
-                                };
-                                if (algName === 'AES-GCM') {
-                                    payload.tagLength = Number(algObj.tagLength || 128);
-                                    if (algObj.additionalData) payload.aadBase64 = __uint8ToBase64(__toUint8(algObj.additionalData));
-                                }
-                                return __callHost('runtime.crypto.encrypt', [payload]).then(function(res) {
-                                    return __base64ToUint8((res && res.dataBase64) || '').buffer;
-                                });
+                                try {
+                                    return __cryptoCall('encrypt', {
+                                        algorithm: __serializeCryptoAlg(algorithm),
+                                        keyId: __requireKeyId(key),
+                                        dataBase64: __uint8ToBase64(__toUint8(data))
+                                    }).then(function(res) { return __base64ToUint8((res && res.dataBase64) || '').buffer; });
+                                } catch (e) { return Promise.reject(e); }
                             },
                             decrypt: function(algorithm, key, data) {
-                                var algObj = __normAlgObj(algorithm);
-                                var algName = String(algObj.name || '').toUpperCase();
-                                if (algName !== 'AES-GCM' && algName !== 'AES-CBC') {
-                                    return Promise.reject(new DOMException('Unsupported decrypt algorithm: ' + algName, 'NotSupportedError'));
-                                }
-                                var payload = {
-                                    algorithm: algName,
-                                    keyBase64: __uint8ToBase64((key && key._raw) || new Uint8Array(0)),
-                                    ivBase64: __uint8ToBase64(__toUint8(algObj.iv || new Uint8Array(0))),
-                                    dataBase64: __uint8ToBase64(__toUint8(data))
-                                };
-                                if (algName === 'AES-GCM') {
-                                    payload.tagLength = Number(algObj.tagLength || 128);
-                                    if (algObj.additionalData) payload.aadBase64 = __uint8ToBase64(__toUint8(algObj.additionalData));
-                                }
-                                return __callHost('runtime.crypto.decrypt', [payload]).then(function(res) {
-                                    return __base64ToUint8((res && res.dataBase64) || '').buffer;
-                                });
-                            },
-                            deriveBits: function(algorithm, baseKey, length) {
-                                var algObj = __normAlgObj(algorithm);
-                                var algName = String(algObj.name || '').toUpperCase();
-                                if (algName !== 'PBKDF2') {
-                                    return Promise.reject(new DOMException('Unsupported deriveBits algorithm: ' + algName, 'NotSupportedError'));
-                                }
-                                var payload = {
-                                    algorithm: 'PBKDF2',
-                                    keyBase64: __uint8ToBase64((baseKey && baseKey._raw) || new Uint8Array(0)),
-                                    saltBase64: __uint8ToBase64(__toUint8(algObj.salt || new Uint8Array(0))),
-                                    iterations: Number(algObj.iterations || 100000),
-                                    length: Number(length || 256),
-                                    hash: __hashName(algObj.hash)
-                                };
-                                return __callHost('runtime.crypto.deriveBits', [payload]).then(function(res) {
-                                    return __base64ToUint8((res && res.dataBase64) || '').buffer;
-                                });
-                            },
-                            deriveKey: function(algorithm, baseKey, derivedKeyType, extractable, keyUsages) {
-                                var targetAlg = __normAlgObj(derivedKeyType);
-                                var bits = Number(targetAlg.length || 256);
-                                return global.crypto.subtle.deriveBits(algorithm, baseKey, bits).then(function(buf) {
-                                    return __makeCryptoKey(targetAlg, new Uint8Array(buf), extractable, keyUsages, 'secret');
-                                });
+                                try {
+                                    return __cryptoCall('decrypt', {
+                                        algorithm: __serializeCryptoAlg(algorithm),
+                                        keyId: __requireKeyId(key),
+                                        dataBase64: __uint8ToBase64(__toUint8(data))
+                                    }).then(function(res) { return __base64ToUint8((res && res.dataBase64) || '').buffer; });
+                                } catch (e) { return Promise.reject(e); }
                             },
                             sign: function(algorithm, key, data) {
-                                return new Promise(function(resolve, reject) {
-                                    try {
-                                        var algName = String((typeof algorithm === 'string' ? algorithm : (algorithm && algorithm.name)) || '').toUpperCase();
-                                        if (algName !== 'HMAC' && !(key && key.algorithm && String(key.algorithm.name).toUpperCase() === 'HMAC')) {
-                                            throw new DOMException('Unsupported sign algorithm: ' + algName, 'NotSupportedError');
-                                        }
-                                        var hashAlg = (key && key.algorithm && key.algorithm.hash) || 'SHA-256';
-                                        resolve(__hmacBytes(hashAlg, (key && key._raw) || new Uint8Array(0), __toUint8(data)).buffer);
-                                    } catch (e) { reject(e); }
-                                });
+                                try {
+                                    return __cryptoCall('sign', {
+                                        algorithm: __serializeCryptoAlg(algorithm),
+                                        keyId: __requireKeyId(key),
+                                        dataBase64: __uint8ToBase64(__toUint8(data))
+                                    }).then(function(res) { return __base64ToUint8((res && res.dataBase64) || '').buffer; });
+                                } catch (e) { return Promise.reject(e); }
                             },
                             verify: function(algorithm, key, signature, data) {
-                                return global.crypto.subtle.sign(algorithm, key, data).then(function(expectedBuf) {
-                                    var expected = new Uint8Array(expectedBuf);
-                                    var actual = __toUint8(signature);
-                                    if (expected.length !== actual.length) return false;
-                                    var diff = 0;
-                                    for (var i = 0; i < expected.length; i++) diff |= (expected[i] ^ actual[i]);
-                                    return diff === 0;
-                                });
+                                try {
+                                    return __cryptoCall('verify', {
+                                        algorithm: __serializeCryptoAlg(algorithm),
+                                        keyId: __requireKeyId(key),
+                                        signatureBase64: __uint8ToBase64(__toUint8(signature)),
+                                        dataBase64: __uint8ToBase64(__toUint8(data))
+                                    }).then(function(res) { return !!(res && res.valid); });
+                                } catch (e) { return Promise.reject(e); }
+                            },
+                            deriveBits: function(algorithm, baseKey, length) {
+                                try {
+                                    return __cryptoCall('deriveBits', {
+                                        algorithm: __serializeCryptoAlg(algorithm),
+                                        baseKeyId: __requireKeyId(baseKey),
+                                        length: Number(length || 256)
+                                    }).then(function(res) { return __base64ToUint8((res && res.dataBase64) || '').buffer; });
+                                } catch (e) { return Promise.reject(e); }
+                            },
+                            deriveKey: function(algorithm, baseKey, derivedKeyType, extractable, keyUsages) {
+                                try {
+                                    return __cryptoCall('deriveKey', {
+                                        algorithm: __serializeCryptoAlg(algorithm),
+                                        baseKeyId: __requireKeyId(baseKey),
+                                        derivedKeyType: __serializeCryptoAlg(derivedKeyType),
+                                        extractable: !!extractable,
+                                        keyUsages: Array.isArray(keyUsages) ? keyUsages.slice() : []
+                                    });
+                                } catch (e) { return Promise.reject(e); }
+                            },
+                            wrapKey: function(format, key, wrappingKey, wrapAlgorithm) {
+                                try {
+                                    return __cryptoCall('wrapKey', {
+                                        format: String(format || '').toLowerCase(),
+                                        keyId: __requireKeyId(key),
+                                        wrappingKeyId: __requireKeyId(wrappingKey),
+                                        wrapAlgorithm: __serializeCryptoAlg(wrapAlgorithm)
+                                    }).then(function(res) { return __base64ToUint8((res && res.dataBase64) || '').buffer; });
+                                } catch (e) { return Promise.reject(e); }
+                            },
+                            unwrapKey: function(format, wrappedKey, unwrappingKey, unwrapAlgorithm, unwrappedKeyAlgorithm, extractable, keyUsages) {
+                                try {
+                                    return __cryptoCall('unwrapKey', {
+                                        format: String(format || '').toLowerCase(),
+                                        wrappedKeyBase64: __uint8ToBase64(__toUint8(wrappedKey)),
+                                        unwrappingKeyId: __requireKeyId(unwrappingKey),
+                                        unwrapAlgorithm: __serializeCryptoAlg(unwrapAlgorithm),
+                                        unwrappedKeyAlgorithm: __serializeCryptoAlg(unwrappedKeyAlgorithm),
+                                        extractable: !!extractable,
+                                        keyUsages: Array.isArray(keyUsages) ? keyUsages.slice() : []
+                                    });
+                                } catch (e) { return Promise.reject(e); }
                             }
                         };
                     }
