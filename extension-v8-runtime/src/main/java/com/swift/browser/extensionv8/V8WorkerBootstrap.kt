@@ -4265,12 +4265,32 @@ object V8WorkerBootstrap {
                             }
                             return a < b ? -1 : 1;
                         }
+                        function __idbSerializeQuery(query) {
+                            if (query === undefined || query === null) return { all: true };
+                            if (query && query._isIdbKeyRange) {
+                                return {
+                                    type: 'range',
+                                    lower: query.lower !== undefined ? query.lower : null,
+                                    upper: query.upper !== undefined ? query.upper : null,
+                                    lowerOpen: !!query.lowerOpen,
+                                    upperOpen: !!query.upperOpen
+                                };
+                            }
+                            return { type: 'key', key: query };
+                        }
+                        function __idbToDomError(err) {
+                            var msg = (err && err.message) ? String(err.message) : String(err || 'UnknownError');
+                            var m = msg.match(/^(ConstraintError|NotFoundError|DataError|VersionError|TypeError|InvalidStateError|ReadOnlyError):\s*/);
+                            if (m) return new global.DOMException(msg.slice(m[0].length), m[1]);
+                            return err instanceof Error ? err : new global.DOMException(msg, 'UnknownError');
+                        }
                         global.IDBKeyRange = {
-                            only: function(v) { return { lower: v, upper: v, lowerOpen: false, upperOpen: false, includes: function(k) { return __idbCmp(k, v) === 0; } }; },
-                            lowerBound: function(l, open) { return { lower: l, upper: undefined, lowerOpen: !!open, upperOpen: false, includes: function(k) { var c = __idbCmp(k, l); return open ? c > 0 : c >= 0; } }; },
-                            upperBound: function(u, open) { return { lower: undefined, upper: u, lowerOpen: false, upperOpen: !!open, includes: function(k) { var c = __idbCmp(k, u); return open ? c < 0 : c <= 0; } }; },
+                            only: function(v) { return { _isIdbKeyRange: true, lower: v, upper: v, lowerOpen: false, upperOpen: false, includes: function(k) { return __idbCmp(k, v) === 0; } }; },
+                            lowerBound: function(l, open) { return { _isIdbKeyRange: true, lower: l, upper: undefined, lowerOpen: !!open, upperOpen: false, includes: function(k) { var c = __idbCmp(k, l); return open ? c > 0 : c >= 0; } }; },
+                            upperBound: function(u, open) { return { _isIdbKeyRange: true, lower: undefined, upper: u, lowerOpen: false, upperOpen: !!open, includes: function(k) { var c = __idbCmp(k, u); return open ? c < 0 : c <= 0; } }; },
                             bound: function(l, u, lOpen, uOpen) {
                                 return {
+                                    _isIdbKeyRange: true,
                                     lower: l, upper: u, lowerOpen: !!lOpen, upperOpen: !!uOpen,
                                     includes: function(k) {
                                         var cl = __idbCmp(k, l);
@@ -4280,446 +4300,455 @@ object V8WorkerBootstrap {
                                 };
                             }
                         };
-                        function __extractPath(obj, keyPath) {
-                            if (!obj || typeof obj !== 'object' || !keyPath) return undefined;
-                            var parts = String(keyPath).split('.');
-                            var cur = obj;
-                            for (var i = 0; i < parts.length; i++) {
-                                if (cur == null) return undefined;
-                                cur = cur[parts[i]];
-                            }
-                            return cur;
-                        }
-                        function __setPath(obj, keyPath, val) {
-                            if (!obj || typeof obj !== 'object' || !keyPath) return;
-                            var parts = String(keyPath).split('.');
-                            var cur = obj;
-                            for (var i = 0; i < parts.length - 1; i++) {
-                                if (typeof cur[parts[i]] !== 'object' || cur[parts[i]] === null) cur[parts[i]] = {};
-                                cur = cur[parts[i]];
-                            }
-                            cur[parts[parts.length - 1]] = val;
-                        }
-                        function __idbReq(exec) {
+                        function __idbTxReq(tx, execPromiseFn) {
                             var req = new global.IDBRequest();
-                            Promise.resolve().then(function() {
-                                try {
-                                    req.result = exec(req);
+                            req.transaction = tx || null;
+                            var run = function() {
+                                return Promise.resolve().then(execPromiseFn).then(function(val) {
+                                    req.result = val;
                                     req.readyState = 'done';
                                     req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
-                                } catch (e) {
-                                    req.error = e;
+                                }).catch(function(err) {
+                                    var domErr = __idbToDomError(err);
+                                    req.error = domErr;
                                     req.readyState = 'done';
                                     req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
-                                }
-                            });
+                                    if (tx) tx._hadError = domErr;
+                                });
+                            };
+                            if (tx && typeof tx._enqueue === 'function') {
+                                tx._enqueue(run);
+                            } else {
+                                run();
+                            }
                             return req;
                         }
-                        function __makeStoreWrapper(storeDef) {
-                            function keyMatch(query, k) {
-                                if (query === undefined || query === null) return true;
-                                if (query && typeof query.includes === 'function') return query.includes(k);
-                                return __idbCmp(k, query) === 0;
+                        function __idbCursorReq(tx, dbName, storeName, indexName, query, direction, withValue) {
+                            var req = new global.IDBRequest();
+                            req.transaction = tx || null;
+                            var entries = null;
+                            var idx = 0;
+                            function emit() {
+                                if (idx >= entries.length) {
+                                    req.result = null;
+                                } else {
+                                    var rec = entries[idx];
+                                    var cur = Object.create(withValue ? global.IDBCursorWithValue.prototype : global.IDBCursor.prototype);
+                                    cur.key = rec.key;
+                                    cur.primaryKey = rec.primaryKey;
+                                    cur.direction = direction || 'next';
+                                    if (withValue) cur.value = global.structuredClone(rec.value);
+                                    cur.continue = function() {
+                                        idx++;
+                                        Promise.resolve().then(emit);
+                                    };
+                                    cur.advance = function(n) {
+                                        idx += Math.max(1, Number(n) || 1);
+                                        Promise.resolve().then(emit);
+                                    };
+                                    req.result = cur;
+                                }
+                                req.readyState = 'done';
+                                req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
                             }
-                            function wrapIndex(idxDef) {
+                            var run = function() {
+                                var payload = {
+                                    dbName: dbName,
+                                    storeName: storeName,
+                                    query: __idbSerializeQuery(query),
+                                    direction: direction || 'next'
+                                };
+                                if (indexName) payload.indexName = indexName;
+                                return __callHost('indexeddb.cursor', [payload]).then(function(res) {
+                                    entries = (res && Array.isArray(res.entries)) ? res.entries : [];
+                                    emit();
+                                }).catch(function(err) {
+                                    var domErr = __idbToDomError(err);
+                                    req.error = domErr;
+                                    req.readyState = 'done';
+                                    req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
+                                    if (tx) tx._hadError = domErr;
+                                });
+                            };
+                            if (tx && typeof tx._enqueue === 'function') {
+                                tx._enqueue(run);
+                            } else {
+                                run();
+                            }
+                            return req;
+                        }
+                        function __makeStoreWrapper(dbName, storeMeta, tx) {
+                            function wrapIndex(idxMeta) {
                                 var idxObj = Object.create(global.IDBIndex.prototype);
-                                idxObj.name = idxDef.name;
-                                idxObj.keyPath = idxDef.keyPath;
-                                idxObj.unique = !!idxDef.unique;
-                                idxObj.multiEntry = !!idxDef.multiEntry;
+                                idxObj.name = idxMeta.name;
+                                idxObj.keyPath = idxMeta.keyPath;
+                                idxObj.unique = !!idxMeta.unique;
+                                idxObj.multiEntry = !!idxMeta.multiEntry;
                                 idxObj.get = function(key) {
-                                    return __idbReq(function() {
-                                        for (var i = 0; i < storeDef.records.length; i++) {
-                                            var iv = __extractPath(storeDef.records[i].value, idxDef.keyPath);
-                                            if (keyMatch(key, iv)) return global.structuredClone(storeDef.records[i].value);
-                                        }
-                                        return undefined;
+                                    return __idbTxReq(tx, function() {
+                                        return __callHost('indexeddb.get', [{
+                                            dbName: dbName, storeName: storeMeta.name, indexName: idxMeta.name,
+                                            query: __idbSerializeQuery(key)
+                                        }]).then(function(res) { return res && res.found ? res.value : undefined; });
                                     });
                                 };
                                 idxObj.getKey = function(key) {
-                                    return __idbReq(function() {
-                                        for (var i = 0; i < storeDef.records.length; i++) {
-                                            var iv = __extractPath(storeDef.records[i].value, idxDef.keyPath);
-                                            if (keyMatch(key, iv)) return storeDef.records[i].key;
-                                        }
-                                        return undefined;
+                                    return __idbTxReq(tx, function() {
+                                        return __callHost('indexeddb.getKey', [{
+                                            dbName: dbName, storeName: storeMeta.name, indexName: idxMeta.name,
+                                            query: __idbSerializeQuery(key)
+                                        }]).then(function(res) { return res && res.found ? res.primaryKey : undefined; });
                                     });
                                 };
                                 idxObj.getAll = function(query, count) {
-                                    return __idbReq(function() {
-                                        var out = [];
-                                        for (var i = 0; i < storeDef.records.length; i++) {
-                                            var iv = __extractPath(storeDef.records[i].value, idxDef.keyPath);
-                                            if (keyMatch(query, iv)) {
-                                                out.push(global.structuredClone(storeDef.records[i].value));
-                                                if (count && out.length >= count) break;
-                                            }
-                                        }
-                                        return out;
+                                    return __idbTxReq(tx, function() {
+                                        var p = { dbName: dbName, storeName: storeMeta.name, indexName: idxMeta.name, query: __idbSerializeQuery(query) };
+                                        if (count !== undefined && count !== null) p.count = Number(count);
+                                        return __callHost('indexeddb.getAll', [p]).then(function(res) { return (res && res.items) || []; });
                                     });
                                 };
                                 idxObj.getAllKeys = function(query, count) {
-                                    return __idbReq(function() {
-                                        var out = [];
-                                        for (var i = 0; i < storeDef.records.length; i++) {
-                                            var iv = __extractPath(storeDef.records[i].value, idxDef.keyPath);
-                                            if (keyMatch(query, iv)) {
-                                                out.push(storeDef.records[i].key);
-                                                if (count && out.length >= count) break;
-                                            }
-                                        }
-                                        return out;
+                                    return __idbTxReq(tx, function() {
+                                        var p = { dbName: dbName, storeName: storeMeta.name, indexName: idxMeta.name, query: __idbSerializeQuery(query) };
+                                        if (count !== undefined && count !== null) p.count = Number(count);
+                                        return __callHost('indexeddb.getAllKeys', [p]).then(function(res) { return (res && res.items) || []; });
                                     });
                                 };
                                 idxObj.count = function(query) {
-                                    return __idbReq(function() {
-                                        var c = 0;
-                                        for (var i = 0; i < storeDef.records.length; i++) {
-                                            var iv = __extractPath(storeDef.records[i].value, idxDef.keyPath);
-                                            if (keyMatch(query, iv)) c++;
-                                        }
-                                        return c;
+                                    return __idbTxReq(tx, function() {
+                                        return __callHost('indexeddb.count', [{
+                                            dbName: dbName, storeName: storeMeta.name, indexName: idxMeta.name,
+                                            query: __idbSerializeQuery(query)
+                                        }]).then(function(res) { return (res && res.count) || 0; });
                                     });
                                 };
                                 idxObj.openCursor = function(query, direction) {
-                                    var matches = null;
-                                    var idx = 0;
-                                    var req = new global.IDBRequest();
-                                    function emitNext() {
-                                        Promise.resolve().then(function() {
-                                            if (matches === null) {
-                                                matches = storeDef.records.filter(function(r) {
-                                                    var iv = __extractPath(r.value, idxDef.keyPath);
-                                                    return keyMatch(query, iv);
-                                                });
-                                                if (direction === 'prev' || direction === 'prevunique') matches.reverse();
-                                            }
-                                            if (idx >= matches.length) {
-                                                req.result = null;
-                                            } else {
-                                                var rec = matches[idx];
-                                                var cur = Object.create(global.IDBCursorWithValue.prototype);
-                                                cur.key = __extractPath(rec.value, idxDef.keyPath);
-                                                cur.primaryKey = rec.key;
-                                                cur.value = global.structuredClone(rec.value);
-                                                cur.continue = function() { idx++; emitNext(); };
-                                                cur.advance = function(n) { idx += Math.max(1, n || 1); emitNext(); };
-                                                req.result = cur;
-                                            }
-                                            req.readyState = 'done';
-                                            req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
-                                        });
-                                    }
-                                    emitNext();
-                                    return req;
+                                    return __idbCursorReq(tx, dbName, storeMeta.name, idxMeta.name, query, direction, true);
                                 };
                                 idxObj.openKeyCursor = function(query, direction) {
-                                    var matches = null;
-                                    var idx = 0;
-                                    var req = new global.IDBRequest();
-                                    function emitNext() {
-                                        Promise.resolve().then(function() {
-                                            if (matches === null) {
-                                                matches = storeDef.records.filter(function(r) {
-                                                    var iv = __extractPath(r.value, idxDef.keyPath);
-                                                    return keyMatch(query, iv);
-                                                });
-                                                if (direction === 'prev' || direction === 'prevunique') matches.reverse();
-                                            }
-                                            if (idx >= matches.length) {
-                                                req.result = null;
-                                            } else {
-                                                var rec = matches[idx];
-                                                var cur = Object.create(global.IDBCursor.prototype);
-                                                cur.key = __extractPath(rec.value, idxDef.keyPath);
-                                                cur.primaryKey = rec.key;
-                                                cur.continue = function() { idx++; emitNext(); };
-                                                cur.advance = function(n) { idx += Math.max(1, n || 1); emitNext(); };
-                                                req.result = cur;
-                                            }
-                                            req.readyState = 'done';
-                                            req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
-                                        });
-                                    }
-                                    emitNext();
-                                    return req;
+                                    return __idbCursorReq(tx, dbName, storeMeta.name, idxMeta.name, query, direction, false);
                                 };
                                 return idxObj;
                             }
                             var storeObj = Object.create(global.IDBObjectStore.prototype);
                             Object.assign(storeObj, {
-                                name: storeDef.name,
-                                keyPath: storeDef.keyPath,
-                                autoIncrement: storeDef.autoIncrement,
+                                name: storeMeta.name,
+                                keyPath: storeMeta.keyPath !== undefined ? storeMeta.keyPath : null,
+                                autoIncrement: !!storeMeta.autoIncrement,
+                                transaction: tx || null,
                                 createIndex: function(name, keyPath, opts) {
-                                    storeDef.indexes[name] = { name: name, keyPath: keyPath, unique: !!(opts && opts.unique) };
-                                    return wrapIndex(storeDef.indexes[name]);
+                                    var iName = String(name);
+                                    if (storeMeta.indexes[iName]) {
+                                        throw new global.DOMException('Index already exists: ' + iName, 'ConstraintError');
+                                    }
+                                    var meta = {
+                                        name: iName,
+                                        keyPath: keyPath,
+                                        unique: !!(opts && opts.unique),
+                                        multiEntry: !!(opts && opts.multiEntry)
+                                    };
+                                    storeMeta.indexes[iName] = meta;
+                                    if (tx && typeof tx._enqueue === 'function') {
+                                        tx._enqueue(function() {
+                                            return __callHost('indexeddb.createIndex', [{
+                                                dbName: dbName,
+                                                storeName: storeMeta.name,
+                                                indexName: iName,
+                                                keyPath: keyPath,
+                                                unique: meta.unique,
+                                                multiEntry: meta.multiEntry
+                                            }]).catch(function(err) { tx._hadError = __idbToDomError(err); });
+                                        });
+                                    }
+                                    return wrapIndex(meta);
                                 },
-                                deleteIndex: function(name) { delete storeDef.indexes[name]; },
+                                deleteIndex: function(name) {
+                                    var iName = String(name);
+                                    if (!storeMeta.indexes[iName]) {
+                                        throw new global.DOMException('Index not found: ' + iName, 'NotFoundError');
+                                    }
+                                    delete storeMeta.indexes[iName];
+                                    if (tx && typeof tx._enqueue === 'function') {
+                                        tx._enqueue(function() {
+                                            return __callHost('indexeddb.deleteIndex', [{
+                                                dbName: dbName,
+                                                storeName: storeMeta.name,
+                                                indexName: iName
+                                            }]).catch(function(err) { tx._hadError = __idbToDomError(err); });
+                                        });
+                                    }
+                                },
                                 index: function(name) {
-                                    var def = storeDef.indexes[name];
+                                    var def = storeMeta.indexes[String(name)];
                                     if (!def) throw new global.DOMException('Index not found: ' + name, 'NotFoundError');
                                     return wrapIndex(def);
                                 },
                                 put: function(value, explicitKey) {
-                                    return __idbReq(function() {
-                                        var copy = global.structuredClone(value);
-                                        var k = explicitKey !== undefined ? explicitKey : (storeDef.keyPath ? __extractPath(copy, storeDef.keyPath) : undefined);
-                                        if (k === undefined && storeDef.autoIncrement) {
-                                            k = ++storeDef.nextId;
-                                            if (storeDef.keyPath && copy && typeof copy === 'object') __setPath(copy, storeDef.keyPath, k);
-                                        }
-                                        for (var i = 0; i < storeDef.records.length; i++) {
-                                            if (__idbCmp(storeDef.records[i].key, k) === 0) {
-                                                storeDef.records[i].value = copy;
-                                                __scheduleIdbPersist();
-                                                return k;
-                                            }
-                                        }
-                                        storeDef.records.push({ key: k, value: copy });
-                                        __scheduleIdbPersist();
-                                        return k;
+                                    return __idbTxReq(tx, function() {
+                                        var p = {
+                                            dbName: dbName,
+                                            storeName: storeMeta.name,
+                                            value: global.structuredClone(value),
+                                            hasExplicitKey: explicitKey !== undefined
+                                        };
+                                        if (explicitKey !== undefined) p.key = explicitKey;
+                                        return __callHost('indexeddb.put', [p]).then(function(res) { return res ? res.key : undefined; });
                                     });
                                 },
-                                add: function(value, explicitKey) { return this.put(value, explicitKey); },
+                                add: function(value, explicitKey) {
+                                    return __idbTxReq(tx, function() {
+                                        var p = {
+                                            dbName: dbName,
+                                            storeName: storeMeta.name,
+                                            value: global.structuredClone(value),
+                                            hasExplicitKey: explicitKey !== undefined
+                                        };
+                                        if (explicitKey !== undefined) p.key = explicitKey;
+                                        return __callHost('indexeddb.add', [p]).then(function(res) { return res ? res.key : undefined; });
+                                    });
+                                },
                                 get: function(key) {
-                                    return __idbReq(function() {
-                                        for (var i = 0; i < storeDef.records.length; i++) {
-                                            if (keyMatch(key, storeDef.records[i].key)) return global.structuredClone(storeDef.records[i].value);
-                                        }
-                                        return undefined;
+                                    return __idbTxReq(tx, function() {
+                                        return __callHost('indexeddb.get', [{
+                                            dbName: dbName, storeName: storeMeta.name,
+                                            query: __idbSerializeQuery(key)
+                                        }]).then(function(res) { return res && res.found ? res.value : undefined; });
                                     });
                                 },
                                 getKey: function(key) {
-                                    return __idbReq(function() {
-                                        for (var i = 0; i < storeDef.records.length; i++) {
-                                            if (keyMatch(key, storeDef.records[i].key)) return storeDef.records[i].key;
-                                        }
-                                        return undefined;
+                                    return __idbTxReq(tx, function() {
+                                        return __callHost('indexeddb.getKey', [{
+                                            dbName: dbName, storeName: storeMeta.name,
+                                            query: __idbSerializeQuery(key)
+                                        }]).then(function(res) { return res && res.found ? res.primaryKey : undefined; });
                                     });
                                 },
                                 getAll: function(query, count) {
-                                    return __idbReq(function() {
-                                        var out = [];
-                                        for (var i = 0; i < storeDef.records.length; i++) {
-                                            if (keyMatch(query, storeDef.records[i].key)) {
-                                                out.push(global.structuredClone(storeDef.records[i].value));
-                                                if (count && out.length >= count) break;
-                                            }
-                                        }
-                                        return out;
+                                    return __idbTxReq(tx, function() {
+                                        var p = { dbName: dbName, storeName: storeMeta.name, query: __idbSerializeQuery(query) };
+                                        if (count !== undefined && count !== null) p.count = Number(count);
+                                        return __callHost('indexeddb.getAll', [p]).then(function(res) { return (res && res.items) || []; });
                                     });
                                 },
                                 getAllKeys: function(query, count) {
-                                    return __idbReq(function() {
-                                        var out = [];
-                                        for (var i = 0; i < storeDef.records.length; i++) {
-                                            if (keyMatch(query, storeDef.records[i].key)) {
-                                                out.push(storeDef.records[i].key);
-                                                if (count && out.length >= count) break;
-                                            }
-                                        }
-                                        return out;
+                                    return __idbTxReq(tx, function() {
+                                        var p = { dbName: dbName, storeName: storeMeta.name, query: __idbSerializeQuery(query) };
+                                        if (count !== undefined && count !== null) p.count = Number(count);
+                                        return __callHost('indexeddb.getAllKeys', [p]).then(function(res) { return (res && res.items) || []; });
                                     });
                                 },
                                 count: function(query) {
-                                    return __idbReq(function() {
-                                        var c = 0;
-                                        for (var i = 0; i < storeDef.records.length; i++) if (keyMatch(query, storeDef.records[i].key)) c++;
-                                        return c;
+                                    return __idbTxReq(tx, function() {
+                                        return __callHost('indexeddb.count', [{
+                                            dbName: dbName, storeName: storeMeta.name,
+                                            query: __idbSerializeQuery(query)
+                                        }]).then(function(res) { return (res && res.count) || 0; });
                                     });
                                 },
                                 delete: function(key) {
-                                    return __idbReq(function() {
-                                        storeDef.records = storeDef.records.filter(function(r) { return !keyMatch(key, r.key); });
-                                        __scheduleIdbPersist();
+                                    return __idbTxReq(tx, function() {
+                                        return __callHost('indexeddb.delete', [{
+                                            dbName: dbName, storeName: storeMeta.name,
+                                            query: __idbSerializeQuery(key)
+                                        }]).then(function() { return undefined; });
                                     });
                                 },
                                 clear: function() {
-                                    return __idbReq(function() {
-                                        storeDef.records = [];
-                                        __scheduleIdbPersist();
+                                    return __idbTxReq(tx, function() {
+                                        return __callHost('indexeddb.clear', [{
+                                            dbName: dbName, storeName: storeMeta.name
+                                        }]).then(function() { return undefined; });
                                     });
                                 },
                                 openCursor: function(query, direction) {
-                                    var matches = null;
-                                    var idx = 0;
-                                    var req = new global.IDBRequest();
-                                    function emitNext() {
-                                        Promise.resolve().then(function() {
-                                            if (matches === null) {
-                                                matches = storeDef.records.filter(function(r) { return keyMatch(query, r.key); });
-                                                if (direction === 'prev' || direction === 'prevunique') matches.reverse();
-                                            }
-                                            if (idx >= matches.length) {
-                                                req.result = null;
-                                            } else {
-                                                var rec = matches[idx];
-                                                var cur = Object.create(global.IDBCursorWithValue.prototype);
-                                                cur.key = rec.key;
-                                                cur.primaryKey = rec.key;
-                                                cur.value = global.structuredClone(rec.value);
-                                                cur.continue = function() { idx++; emitNext(); };
-                                                cur.advance = function(n) { idx += Math.max(1, n || 1); emitNext(); };
-                                                req.result = cur;
-                                            }
-                                            req.readyState = 'done';
-                                            req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
-                                        });
-                                    }
-                                    emitNext();
-                                    return req;
+                                    return __idbCursorReq(tx, dbName, storeMeta.name, null, query, direction, true);
                                 },
                                 openKeyCursor: function(query, direction) {
-                                    var matches = null;
-                                    var idx = 0;
-                                    var req = new global.IDBRequest();
-                                    function emitNext() {
-                                        Promise.resolve().then(function() {
-                                            if (matches === null) {
-                                                matches = storeDef.records.filter(function(r) { return keyMatch(query, r.key); });
-                                                if (direction === 'prev' || direction === 'prevunique') matches.reverse();
-                                            }
-                                            if (idx >= matches.length) {
-                                                req.result = null;
-                                            } else {
-                                                var rec = matches[idx];
-                                                var cur = Object.create(global.IDBCursor.prototype);
-                                                cur.key = rec.key;
-                                                cur.primaryKey = rec.key;
-                                                cur.continue = function() { idx++; emitNext(); };
-                                                cur.advance = function(n) { idx += Math.max(1, n || 1); emitNext(); };
-                                                req.result = cur;
-                                            }
-                                            req.readyState = 'done';
-                                            req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
-                                        });
-                                    }
-                                    emitNext();
-                                    return req;
+                                    return __idbCursorReq(tx, dbName, storeMeta.name, null, query, direction, false);
                                 }
                             });
                             Object.defineProperty(storeObj, 'indexNames', {
-                                get: function() { return __makeDOMStringList(Object.keys(storeDef.indexes)); },
+                                get: function() { return __makeDOMStringList(Object.keys(storeMeta.indexes)); },
                                 enumerable: true,
                                 configurable: true
                             });
                             return storeObj;
                         }
-                        var __idbDatabases = {};
-                        var __idbHydratePromise = null;
-                        var __idbPersistTimer = null;
-                        function __hydrateIdb() {
-                            if (__idbHydratePromise) return __idbHydratePromise;
-                            __idbHydratePromise = __callHost('storage.local.get', [['__orion_idb_v1']]).then(function(res) {
-                                var saved = res && res.__orion_idb_v1;
-                                if (saved && typeof saved === 'object') {
-                                    Object.keys(saved).forEach(function(n) {
-                                        if (!__idbDatabases[n]) __idbDatabases[n] = saved[n];
-                                    });
-                                }
-                            }).catch(function() {});
-                            return __idbHydratePromise;
-                        }
-                        function __scheduleIdbPersist() {
-                            if (__idbPersistTimer) return;
-                            __idbPersistTimer = global.setTimeout(function() {
-                                __idbPersistTimer = null;
-                                __callHost('storage.local.set', [{ __orion_idb_v1: __idbDatabases }]).catch(function() {});
-                            }, 250);
-                        }
                         global.indexedDB = Object.assign(Object.create(global.IDBFactory.prototype), {
                             cmp: __idbCmp,
                             databases: function() {
-                                return __hydrateIdb().then(function() {
-                                    return Object.keys(__idbDatabases).map(function(n) {
-                                        return { name: n, version: __idbDatabases[n].version };
-                                    });
+                                return __callHost('indexeddb.databases', [{}]).then(function(res) {
+                                    return Array.isArray(res) ? res : [];
                                 });
                             },
                             deleteDatabase: function(name) {
-                                var k = String(name || '');
-                                return __idbReq(function() {
-                                    delete __idbDatabases[k];
-                                    __scheduleIdbPersist();
+                                var req = new global.IDBOpenDBRequest();
+                                __callHost('indexeddb.deleteDatabase', [{ dbName: String(name || '') }]).then(function() {
+                                    req.result = undefined;
+                                    req.readyState = 'done';
+                                    req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
+                                }).catch(function(err) {
+                                    req.error = __idbToDomError(err);
+                                    req.readyState = 'done';
+                                    req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
                                 });
+                                return req;
                             },
                             open: function(name, version) {
                                 var dbName = String(name || '');
-                                var reqVer = version !== undefined ? Number(version) : undefined;
+                                var payload = { dbName: dbName };
+                                if (version !== undefined) payload.version = Number(version);
                                 var req = new global.IDBOpenDBRequest();
-                                __hydrateIdb().then(function() {
-                                    try {
-                                        var existing = __idbDatabases[dbName];
-                                        var oldVer = existing ? existing.version : 0;
-                                        var targetVer = reqVer !== undefined ? reqVer : (existing ? existing.version : 1);
-                                        var dbState = existing || { name: dbName, version: targetVer, stores: {} };
-                                        var dbObj = Object.create(global.IDBDatabase.prototype);
-                                        __idbAttachEventTarget(dbObj);
-                                        dbObj.name = dbName;
-                                        dbObj.version = targetVer;
-                                        Object.defineProperty(dbObj, 'objectStoreNames', {
-                                            get: function() { return __makeDOMStringList(Object.keys(dbState.stores)); },
-                                            enumerable: true,
-                                            configurable: true
-                                        });
-                                        dbObj.createObjectStore = function(sName, opts) {
-                                            var def = {
-                                                name: String(sName),
-                                                keyPath: opts && opts.keyPath ? opts.keyPath : null,
-                                                autoIncrement: !!(opts && opts.autoIncrement),
-                                                nextId: 0,
-                                                indexes: {},
-                                                records: []
+                                __callHost('indexeddb.open', [payload]).then(function(res) {
+                                    var storesMap = {};
+                                    var rawStores = (res && Array.isArray(res.stores)) ? res.stores : [];
+                                    for (var i = 0; i < rawStores.length; i++) {
+                                        var s = rawStores[i];
+                                        var idxMap = {};
+                                        var rawIdxs = Array.isArray(s.indexes) ? s.indexes : [];
+                                        for (var j = 0; j < rawIdxs.length; j++) {
+                                            var ix = rawIdxs[j];
+                                            idxMap[ix.name] = {
+                                                name: ix.name,
+                                                keyPath: ix.keyPath,
+                                                unique: !!ix.unique,
+                                                multiEntry: !!ix.multiEntry
                                             };
-                                            dbState.stores[def.name] = def;
-                                            __scheduleIdbPersist();
-                                            return __makeStoreWrapper(def);
-                                        };
-                                        dbObj.deleteObjectStore = function(sName) {
-                                            delete dbState.stores[String(sName)];
-                                            __scheduleIdbPersist();
-                                        };
-                                        dbObj.transaction = function(storeNames, mode) {
-                                            var names = Array.isArray(storeNames) ? storeNames : [storeNames];
-                                            var tx = Object.create(global.IDBTransaction.prototype);
-                                            __idbAttachEventTarget(tx);
-                                            tx.mode = mode || 'readonly';
-                                            tx.db = dbObj;
-                                            tx.objectStoreNames = __makeDOMStringList(names);
-                                            tx.oncomplete = null;
-                                            tx.onerror = null;
-                                            tx.onabort = null;
-                                            tx.abort = function() { tx.dispatchEvent({ type: 'abort', target: tx, currentTarget: tx }); };
-                                            tx.objectStore = function(sName) {
-                                                var def = dbState.stores[String(sName)];
-                                                if (!def) throw new global.DOMException('ObjectStore not found: ' + sName, 'NotFoundError');
-                                                return __makeStoreWrapper(def);
-                                            };
-                                            global.setTimeout(function() {
-                                                if ((mode || 'readonly') !== 'readonly') __scheduleIdbPersist();
-                                                tx.dispatchEvent({ type: 'complete', target: tx, currentTarget: tx });
-                                            }, 0);
-                                            return tx;
-                                        };
-                                        dbObj.close = function() {};
-                                        dbState.version = targetVer;
-                                        __idbDatabases[dbName] = dbState;
-                                        req.result = dbObj;
-                                        req.readyState = 'done';
-                                        if (targetVer > oldVer) {
-                                            req.transaction = dbObj.transaction(Object.keys(dbState.stores), 'versionchange');
-                                            var upgEvt = new global.IDBVersionChangeEvent('upgradeneeded', { oldVersion: oldVer, newVersion: targetVer });
-                                            upgEvt.target = req;
-                                            upgEvt.currentTarget = req;
-                                            req.dispatchEvent(upgEvt);
                                         }
-                                        req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
-                                    } catch (e) {
-                                        req.error = e;
-                                        req.readyState = 'done';
-                                        req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
+                                        storesMap[s.name] = {
+                                            name: s.name,
+                                            keyPath: s.keyPath !== undefined ? s.keyPath : null,
+                                            autoIncrement: !!s.autoIncrement,
+                                            indexes: idxMap
+                                        };
                                     }
+                                    var dbObj = Object.create(global.IDBDatabase.prototype);
+                                    __idbAttachEventTarget(dbObj);
+                                    dbObj.name = dbName;
+                                    dbObj.version = (res && res.version) || 1;
+                                    Object.defineProperty(dbObj, 'objectStoreNames', {
+                                        get: function() { return __makeDOMStringList(Object.keys(storesMap)); },
+                                        enumerable: true,
+                                        configurable: true
+                                    });
+                                    dbObj.transaction = function(storeNames, mode) {
+                                        var names = Array.isArray(storeNames) ? storeNames.slice() : [storeNames];
+                                        var tx = Object.create(global.IDBTransaction.prototype);
+                                        __idbAttachEventTarget(tx);
+                                        tx.mode = mode || 'readonly';
+                                        tx.db = dbObj;
+                                        tx.objectStoreNames = __makeDOMStringList(names);
+                                        tx.error = null;
+                                        tx._hadError = null;
+                                        tx._queue = Promise.resolve();
+                                        tx._completed = false;
+                                        tx._enqueue = function(fn) {
+                                            tx._queue = tx._queue.then(fn, fn);
+                                            return tx._queue;
+                                        };
+                                        tx.oncomplete = null;
+                                        tx.onerror = null;
+                                        tx.onabort = null;
+                                        tx.abort = function() {
+                                            tx._completed = true;
+                                            tx.dispatchEvent({ type: 'abort', target: tx, currentTarget: tx });
+                                        };
+                                        tx.objectStore = function(sName) {
+                                            var def = storesMap[String(sName)];
+                                            if (!def) throw new global.DOMException('ObjectStore not found: ' + sName, 'NotFoundError');
+                                            return __makeStoreWrapper(dbName, def, tx);
+                                        };
+                                        tx._finish = function() {
+                                            global.setTimeout(function() {
+                                                tx._queue.then(function() {
+                                                    if (tx._completed) return;
+                                                    tx._completed = true;
+                                                    if (tx._hadError) {
+                                                        tx.error = tx._hadError;
+                                                        tx.dispatchEvent({ type: 'error', target: tx, currentTarget: tx });
+                                                    } else {
+                                                        tx.dispatchEvent({ type: 'complete', target: tx, currentTarget: tx });
+                                                    }
+                                                });
+                                            }, 0);
+                                        };
+                                        if (tx.mode !== 'versionchange') tx._finish();
+                                        return tx;
+                                    };
+                                    dbObj.createObjectStore = function(sName, opts) {
+                                        var nameStr = String(sName);
+                                        if (storesMap[nameStr]) {
+                                            throw new global.DOMException('ObjectStore already exists: ' + nameStr, 'ConstraintError');
+                                        }
+                                        var meta = {
+                                            name: nameStr,
+                                            keyPath: (opts && opts.keyPath !== undefined) ? opts.keyPath : null,
+                                            autoIncrement: !!(opts && opts.autoIncrement),
+                                            indexes: {}
+                                        };
+                                        storesMap[nameStr] = meta;
+                                        var activeTx = req.transaction;
+                                        if (activeTx && typeof activeTx._enqueue === 'function') {
+                                            activeTx._enqueue(function() {
+                                                return __callHost('indexeddb.createObjectStore', [{
+                                                    dbName: dbName,
+                                                    storeName: nameStr,
+                                                    keyPath: meta.keyPath,
+                                                    autoIncrement: meta.autoIncrement
+                                                }]).catch(function(err) { activeTx._hadError = __idbToDomError(err); });
+                                            });
+                                        }
+                                        return __makeStoreWrapper(dbName, meta, activeTx);
+                                    };
+                                    dbObj.deleteObjectStore = function(sName) {
+                                        var nameStr = String(sName);
+                                        if (!storesMap[nameStr]) {
+                                            throw new global.DOMException('ObjectStore not found: ' + nameStr, 'NotFoundError');
+                                        }
+                                        delete storesMap[nameStr];
+                                        var activeTx = req.transaction;
+                                        if (activeTx && typeof activeTx._enqueue === 'function') {
+                                            activeTx._enqueue(function() {
+                                                return __callHost('indexeddb.deleteObjectStore', [{
+                                                    dbName: dbName,
+                                                    storeName: nameStr
+                                                }]).catch(function(err) { activeTx._hadError = __idbToDomError(err); });
+                                            });
+                                        }
+                                    };
+                                    dbObj.close = function() {};
+                                    req.result = dbObj;
+                                    req.readyState = 'done';
+                                    if (res && res.upgraded) {
+                                        var upgTx = dbObj.transaction(Object.keys(storesMap), 'versionchange');
+                                        req.transaction = upgTx;
+                                        var upgEvt = new global.IDBVersionChangeEvent('upgradeneeded', {
+                                            oldVersion: res.oldVersion || 0,
+                                            newVersion: res.version || 1
+                                        });
+                                        upgEvt.target = req;
+                                        upgEvt.currentTarget = req;
+                                        req.dispatchEvent(upgEvt);
+                                        // Flush all schema & seed operations queued during onupgradeneeded before firing success
+                                        upgTx._queue.then(function() {
+                                            req.transaction = null;
+                                            if (upgTx._hadError) {
+                                                upgTx.error = upgTx._hadError;
+                                                upgTx.dispatchEvent({ type: 'error', target: upgTx, currentTarget: upgTx });
+                                                req.error = upgTx._hadError;
+                                                req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
+                                            } else {
+                                                upgTx.dispatchEvent({ type: 'complete', target: upgTx, currentTarget: upgTx });
+                                                req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
+                                            }
+                                        });
+                                    } else {
+                                        req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
+                                    }
+                                }).catch(function(err) {
+                                    req.error = __idbToDomError(err);
+                                    req.readyState = 'done';
+                                    req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
                                 });
                                 return req;
                             }

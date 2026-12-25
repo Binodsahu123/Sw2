@@ -57,6 +57,10 @@ class ExtensionJsBridgeRouter(
     private val proxyAdapter: ExtensionProxyAdapter? = null,
     private val fontSettingsAdapter: ExtensionFontSettingsAdapter? = null
 ) {
+    private val indexedDbStore: ExtensionIndexedDbStore by lazy {
+        ExtensionIndexedDbStore.getInstance(appCtx)
+    }
+
     private val appCtx: android.content.Context by lazy {
         context?.applicationContext ?: run {
             val resolved = try {
@@ -240,6 +244,9 @@ class ExtensionJsBridgeRouter(
         }
 
         return when {
+            // Canonical Android SQLite-backed IndexedDB host bridge for headless :v8worker
+            api.startsWith("indexeddb.") -> handleIndexedDbHost(extId, api.removePrefix("indexeddb."), args)
+
             // Internal SubtleCrypto host bridge for headless :v8worker (uses real javax.crypto)
             api.startsWith("runtime.crypto.") -> handleSubtleCryptoHost(api.removePrefix("runtime.crypto."), args)
 
@@ -1497,6 +1504,88 @@ class ExtensionJsBridgeRouter(
                 JSONObject().put("dataBase64", android.util.Base64.encodeToString(derived, android.util.Base64.NO_WRAP))
             }
             else -> throw IllegalArgumentException("Unsupported runtime.crypto operation: $op")
+        }
+    }
+
+    private fun handleIndexedDbHost(extId: String, op: String, args: JSONArray): Any {
+        val req = args.optJSONObject(0) ?: JSONObject()
+        val dbName = req.optString("dbName", "")
+        val storeName = req.optString("storeName", "")
+        val indexName = req.optString("indexName", "").takeIf { it.isNotEmpty() }
+        val query = req.optJSONObject("query")
+        return when (op) {
+            "databases" -> indexedDbStore.listDatabases(extId)
+            "open" -> {
+                val reqVer = if (req.has("version") && !req.isNull("version")) req.optLong("version") else null
+                indexedDbStore.openDatabase(extId, dbName, reqVer)
+            }
+            "deleteDatabase" -> indexedDbStore.deleteDatabase(extId, dbName)
+            "createObjectStore" -> indexedDbStore.createObjectStore(
+                extId = extId,
+                dbName = dbName,
+                storeName = storeName,
+                keyPathAny = if (req.has("keyPath") && !req.isNull("keyPath")) req.opt("keyPath") else null,
+                autoIncrement = req.optBoolean("autoIncrement", false)
+            )
+            "deleteObjectStore" -> indexedDbStore.deleteObjectStore(extId, dbName, storeName)
+            "createIndex" -> indexedDbStore.createIndex(
+                extId = extId,
+                dbName = dbName,
+                storeName = storeName,
+                indexName = indexName ?: throw IllegalArgumentException("DataError: Index name is required"),
+                keyPathAny = if (req.has("keyPath") && !req.isNull("keyPath")) req.opt("keyPath") else null,
+                unique = req.optBoolean("unique", false),
+                multiEntry = req.optBoolean("multiEntry", false)
+            )
+            "deleteIndex" -> indexedDbStore.deleteIndex(
+                extId = extId,
+                dbName = dbName,
+                storeName = storeName,
+                indexName = indexName ?: throw IllegalArgumentException("DataError: Index name is required")
+            )
+            "put", "add" -> indexedDbStore.putRecord(
+                extId = extId,
+                dbName = dbName,
+                storeName = storeName,
+                rawValue = if (req.has("value")) req.opt("value") else null,
+                hasExplicitKey = req.has("hasExplicitKey") && req.optBoolean("hasExplicitKey", false),
+                explicitKey = if (req.has("key")) req.opt("key") else null,
+                isAddOnly = op == "add"
+            )
+            "get" -> indexedDbStore.getRecord(extId, dbName, storeName, query, indexName, keysOnly = false)
+            "getKey" -> indexedDbStore.getRecord(extId, dbName, storeName, query, indexName, keysOnly = true)
+            "getAll" -> indexedDbStore.getAll(
+                extId = extId,
+                dbName = dbName,
+                storeName = storeName,
+                query = query,
+                countLimit = if (req.has("count") && !req.isNull("count")) req.optInt("count") else null,
+                indexName = indexName,
+                keysOnly = false,
+                direction = req.optString("direction", "next")
+            )
+            "getAllKeys" -> indexedDbStore.getAll(
+                extId = extId,
+                dbName = dbName,
+                storeName = storeName,
+                query = query,
+                countLimit = if (req.has("count") && !req.isNull("count")) req.optInt("count") else null,
+                indexName = indexName,
+                keysOnly = true,
+                direction = req.optString("direction", "next")
+            )
+            "cursor" -> indexedDbStore.getCursorEntries(
+                extId = extId,
+                dbName = dbName,
+                storeName = storeName,
+                query = query,
+                indexName = indexName,
+                direction = req.optString("direction", "next")
+            )
+            "count" -> indexedDbStore.count(extId, dbName, storeName, query, indexName)
+            "delete" -> indexedDbStore.deleteRecord(extId, dbName, storeName, query)
+            "clear" -> indexedDbStore.clearStore(extId, dbName, storeName)
+            else -> throw IllegalArgumentException("Unsupported indexeddb operation: $op")
         }
     }
 }

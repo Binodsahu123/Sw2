@@ -476,7 +476,9 @@ class KiwiVpnAndStabilityMasterPlanTest {
         assertTrue("Missing webRequest.resolveAuthRequired host reply", script.contains("webRequest.resolveAuthRequired"))
         assertTrue("Missing persistent Cache wrapper after hydration", script.contains("__wrapPersistentCache"))
         assertTrue("Missing Cache storage key", script.contains("__orion_cache_v1"))
-        assertTrue("Missing IndexedDB storage key", script.contains("__orion_idb_v1"))
-        assertTrue("Missing direct __scheduleIdbPersist() mutation hook", script.contains("__scheduleIdbPersist();"))
+        assertTrue("Missing SQLite IndexedDB open bridge", script.contains("__callHost('indexeddb.open'"))
+        assertTrue("Missing SQLite IndexedDB put bridge", script.contains("__callHost('indexeddb.put'"))
+        assertTrue("Missing SQLite IndexedDB cursor bridge", script.contains("__callHost('indexeddb.cursor'"))
+        assertFalse("Legacy storage.local IndexedDB hack should be removed", script.contains("__orion_idb_v1"))
     }
 }
