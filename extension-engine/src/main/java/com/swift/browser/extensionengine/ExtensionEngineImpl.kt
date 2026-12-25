@@ -410,10 +410,13 @@ class ExtensionEngineImpl(
     val v8Backend = V8ServiceWorkerBackend(context)
     val webViewServiceWorkerBackend = WebViewServiceWorkerBackend(context)
     val backendSelector = ServiceWorkerBackendSelector(context, v8Backend, webViewServiceWorkerBackend).also {
-        // Route MV3 service workers through WebViewServiceWorkerBackend so extensions
-        // get real Chromium/Blink Web APIs (native IndexedDB, Crypto, Fetch, Streams,
-        // ES Modules, Unicode regex) instead of partial V8 JS shims.
-        it.markNativeUnavailable("Native Chromium Web APIs via WebViewServiceWorkerBackend")
+        // Keep all MV3 extensions isolated on :v8worker by default so heavy extensions
+        // (e.g., ad blockers) never block or crash the main UI process.
+        // Route only Urban VPN Proxy to WebViewServiceWorkerBackend for full native Chromium APIs.
+        it.activateFallbackForExtension(
+            "ckfeonpgibgdejbipcliggdhgochcheh",
+            "Per-extension native Chromium Web APIs (IndexedDB/Crypto/Port)"
+        )
     }
 
     val swLifecycleEventStore = ServiceWorkerLifecycleEventStore(context)
