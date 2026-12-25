@@ -4283,11 +4283,11 @@ object V8WorkerBootstrap {
                                 };
                                 return idxObj;
                             }
-                            return {
+                            var storeObj = Object.create(global.IDBObjectStore.prototype);
+                            Object.assign(storeObj, {
                                 name: storeDef.name,
                                 keyPath: storeDef.keyPath,
                                 autoIncrement: storeDef.autoIncrement,
-                                get indexNames() { return __makeDOMStringList(Object.keys(storeDef.indexes)); },
                                 createIndex: function(name, keyPath, opts) {
                                     storeDef.indexes[name] = { name: name, keyPath: keyPath, unique: !!(opts && opts.unique) };
                                     return wrapIndex(storeDef.indexes[name]);
@@ -4429,7 +4429,13 @@ object V8WorkerBootstrap {
                                     emitNext();
                                     return req;
                                 }
-                            };
+                            });
+                            Object.defineProperty(storeObj, 'indexNames', {
+                                get: function() { return __makeDOMStringList(Object.keys(storeDef.indexes)); },
+                                enumerable: true,
+                                configurable: true
+                            });
+                            return storeObj;
                         }
                         var __idbDatabases = {};
                         var __idbHydratePromise = null;
@@ -4453,7 +4459,7 @@ object V8WorkerBootstrap {
                                 __callHost('storage.local.set', [{ __orion_idb_v1: __idbDatabases }]).catch(function() {});
                             }, 250);
                         }
-                        global.indexedDB = {
+                        global.indexedDB = Object.assign(Object.create(global.IDBFactory.prototype), {
                             cmp: __idbCmp,
                             databases: function() {
                                 return __hydrateIdb().then(function() {
@@ -4548,7 +4554,7 @@ object V8WorkerBootstrap {
                                 });
                                 return req;
                             }
-                        };
+                        });
                     }
 
                     // 9b. Forward-compatible namespace shim. Explicitly implemented APIs
