@@ -13,14 +13,13 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Shared headless Android System WebView proxy that executes `:v8worker` IndexedDB operations
@@ -48,71 +47,66 @@ class WebViewIndexedDbProxy private constructor(
     @Volatile
     private var pageReady = false
 
-    private val pendingReadyLatches = java.util.Collections.synchronizedList(mutableListOf<CountDownLatch>())
+    private val pendingReadyDeferreds = java.util.Collections.synchronizedList(mutableListOf<CompletableDeferred<Boolean>>())
 
-    private data class PendingCall(
-        val latch: CountDownLatch = CountDownLatch(1),
-        val result: AtomicReference<Any?> = AtomicReference(null),
-        val error: AtomicReference<String?> = AtomicReference(null)
-    )
+    private val pendingCalls = ConcurrentHashMap<String, CompletableDeferred<Any?>>()
 
-    private val pendingCalls = ConcurrentHashMap<String, PendingCall>()
-
-    fun dispatch(extId: String, op: String, req: JSONObject): Any {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            throw IllegalStateException("WEBVIEW_IDB_PROXY_UNAVAILABLE: cannot await WebView proxy on main thread")
-        }
-        ensureReady()
+    suspend fun dispatchAsync(extId: String, op: String, req: JSONObject): Any {
+        ensureReadyAsync()
         val callId = "idb_${reqSeq.incrementAndGet()}"
         val payload = JSONObject(req.toString()).apply {
             put("__callId", callId)
             put("__extId", sanitizeExtId(extId))
             put("__op", op)
         }
-        val pending = PendingCall()
-        pendingCalls[callId] = pending
+        val deferred = CompletableDeferred<Any?>()
+        pendingCalls[callId] = deferred
 
         val jsEnvelope = payload.toString()
         mainHandler.post {
             val wv = webView
             if (wv == null) {
-                pending.error.set("WEBVIEW_IDB_PROXY_UNAVAILABLE")
-                pending.latch.countDown()
+                deferred.completeExceptionally(IllegalStateException("WEBVIEW_IDB_PROXY_UNAVAILABLE"))
                 return@post
             }
             wv.evaluateJavascript("window.__orionIdbProxyHandle(${JSONObject.quote(jsEnvelope)});", null)
         }
 
-        val completed = pending.latch.await(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        pendingCalls.remove(callId)
-        if (!completed) {
-            throw IllegalStateException("WEBVIEW_IDB_TIMEOUT: indexeddb.$op")
+        return try {
+            withTimeout(RPC_TIMEOUT_MS) {
+                deferred.await() ?: JSONObject()
+            }
+        } catch (t: kotlinx.coroutines.TimeoutCancellationException) {
+            throw IllegalStateException("WEBVIEW_IDB_TIMEOUT: indexeddb.$op (callId=$callId)")
+        } finally {
+            pendingCalls.remove(callId)
         }
-        pending.error.get()?.let { errMsg ->
-            throw IllegalStateException(errMsg)
-        }
-        return pending.result.get() ?: JSONObject()
     }
 
-    fun deleteAllForExtension(extId: String) {
+    suspend fun deleteAllForExtension(extId: String) {
         runCatching {
-            dispatch(extId, "deleteAllForExtension", JSONObject())
+            dispatchAsync(extId, "deleteAllForExtension", JSONObject())
         }.onFailure {
             Log.w(TAG, "Failed to delete WebView IndexedDB databases for $extId", it)
         }
     }
 
-    private fun ensureReady() {
+    private suspend fun ensureReadyAsync() {
         if (pageReady && webView != null) return
-        val latch = CountDownLatch(1)
+        val deferred = CompletableDeferred<Boolean>()
         synchronized(initLock) {
             if (pageReady && webView != null) return
-            pendingReadyLatches.add(latch)
+            pendingReadyDeferreds.add(deferred)
             if (webView == null) {
                 mainHandler.post { initWebViewOnMain() }
             }
         }
-        val ready = latch.await(INIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        val ready = try {
+            withTimeout(INIT_TIMEOUT_MS) { deferred.await() }
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            pendingReadyDeferreds.remove(deferred)
+            false
+        }
         if (!ready || !pageReady) {
             throw IllegalStateException("WEBVIEW_IDB_PROXY_INIT_TIMEOUT")
         }
@@ -186,13 +180,12 @@ class WebViewIndexedDbProxy private constructor(
             }
             val callId = msg.optString("__callId", "")
             if (callId.isEmpty()) return
-            val pending = pendingCalls[callId] ?: return
+            val pending = pendingCalls.remove(callId) ?: return
             if (msg.has("error") && !msg.isNull("error")) {
-                pending.error.set(msg.optString("error", "UnknownError"))
+                pending.completeExceptionally(IllegalStateException(msg.optString("error", "UnknownError")))
             } else {
-                pending.result.set(msg.opt("result") ?: JSONObject())
+                pending.complete(msg.opt("result") ?: JSONObject())
             }
-            pending.latch.countDown()
         } catch (t: Throwable) {
             Log.w(TAG, "Malformed IDBProxy message", t)
         }
@@ -201,9 +194,9 @@ class WebViewIndexedDbProxy private constructor(
     private fun notifyReady(success: Boolean) {
         synchronized(initLock) {
             pageReady = success
-            val snapshot = pendingReadyLatches.toList()
-            pendingReadyLatches.clear()
-            snapshot.forEach { it.countDown() }
+            val snapshot = pendingReadyDeferreds.toList()
+            pendingReadyDeferreds.clear()
+            snapshot.forEach { it.complete(success) }
         }
     }
 

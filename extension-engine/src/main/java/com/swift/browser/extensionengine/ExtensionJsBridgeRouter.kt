@@ -1465,17 +1465,18 @@ class ExtensionJsBridgeRouter(
         return result
     }
 
-    private fun handleSubtleCryptoHost(extId: String, op: String, args: JSONArray): Any {
+    private suspend fun handleSubtleCryptoHost(extId: String, op: String, args: JSONArray): Any {
         val req = args.optJSONObject(0) ?: throw IllegalArgumentException("Missing crypto payload")
-        return webViewIdbProxy.dispatch(extId, "crypto.$op", req)
+        return webViewIdbProxy.dispatchAsync(extId, "crypto.$op", req)
     }
 
-    private fun handleIndexedDbHost(extId: String, op: String, args: JSONArray): Any {
+    private suspend fun handleIndexedDbHost(extId: String, op: String, args: JSONArray): Any {
         val req = args.optJSONObject(0) ?: JSONObject()
-        // Primary: execute on real Android System WebView (Chromium Blink + LevelDB) IndexedDB.
+        // Primary: execute on real Android System WebView (Chromium Blink + LevelDB) IndexedDB
+        // using non-blocking CompletableDeferred coroutines (zero Dispatchers.IO thread starvation).
         // Fallback: SQLite ExtensionIndexedDbStore only if WebView proxy cannot initialize (e.g. JVM tests).
         try {
-            return webViewIdbProxy.dispatch(extId, op, req)
+            return webViewIdbProxy.dispatchAsync(extId, op, req)
         } catch (t: Throwable) {
             val msg = t.message.orEmpty()
             val isProxyInfraFailure = msg.startsWith("WEBVIEW_IDB_PROXY_UNAVAILABLE") ||
