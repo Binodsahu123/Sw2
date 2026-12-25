@@ -1,6 +1,8 @@
 package com.swift.browser.cookieengine
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
@@ -190,11 +192,19 @@ class CookieEngineImpl(
             }
             callback?.invoke(isSuccess)
         }
-        try {
-            cm.setCookie(url, value, valCallback)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to set cookie for url $url: ${e.message}")
-            callback?.invoke(false)
+        val invokeSet = Runnable {
+            try {
+                cm.setAcceptCookie(true)
+                cm.setCookie(url, value, valCallback)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to set cookie for url $url: ${e.message}")
+                callback?.invoke(false)
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            invokeSet.run()
+        } else {
+            Handler(Looper.getMainLooper()).post(invokeSet)
         }
     }
 

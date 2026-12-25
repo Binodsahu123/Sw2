@@ -248,11 +248,13 @@ class ExtensionEngineApi private constructor(private val context: Context) {
         try {
             val ext = extensionManager.engine.registry.getExtension(extensionId)
             val resolvedTabId = tabId ?: getActiveTabId()
-            if (!resolvedTabId.isNullOrBlank()) {
-                val activeUrl = runCatching {
-                    (extensionManager.engine as? ExtensionEngineImpl)?.tabEngineApi?.getTab(resolvedTabId)?.url
+            val activeTab = if (!resolvedTabId.isNullOrBlank()) {
+                runCatching {
+                    (extensionManager.engine as? ExtensionEngineImpl)?.tabEngineApi?.getTab(resolvedTabId)
                 }.getOrNull()
-                (extensionManager.engine as? ExtensionEngineImpl)?.grantActiveTabAccess(extensionId, resolvedTabId, activeUrl)
+            } else null
+            if (!resolvedTabId.isNullOrBlank()) {
+                (extensionManager.engine as? ExtensionEngineImpl)?.grantActiveTabAccess(extensionId, resolvedTabId, activeTab?.url)
             }
             val tabData = org.json.JSONObject().apply {
                 if (!resolvedTabId.isNullOrBlank()) {
@@ -260,6 +262,10 @@ class ExtensionEngineApi private constructor(private val context: Context) {
                     put("id", numericId)
                 }
                 put("active", true)
+                put("windowId", 1)
+                activeTab?.url?.takeIf { it.isNotBlank() }?.let { put("url", it) }
+                activeTab?.title?.takeIf { it.isNotBlank() }?.let { put("title", it) }
+                activeTab?.let { put("incognito", it.isIncognito) }
             }
             val data = org.json.JSONObject().apply {
                 put("tab", tabData)
@@ -376,6 +382,8 @@ class ExtensionEngineApi private constructor(private val context: Context) {
 
         // 3. Dispatch action.onClicked only when the extension declares a toolbar action
         if (actionSurface.surfaceType == ExtensionSurfaceType.ACTION_ONLY || ext.actionSpec.hasAction) {
+            closeManagerUi()
+            closeActiveHub()
             dispatchActionClicked(ext.id, resolvedTabId)
             return
         }
