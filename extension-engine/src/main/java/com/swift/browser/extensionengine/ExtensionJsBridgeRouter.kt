@@ -240,6 +240,9 @@ class ExtensionJsBridgeRouter(
         }
 
         return when {
+            // Internal SubtleCrypto host bridge for headless :v8worker (uses real javax.crypto)
+            api.startsWith("runtime.crypto.") -> handleSubtleCryptoHost(api.removePrefix("runtime.crypto."), args)
+
             // Storage API
             api.startsWith("storage.") -> {
                 validateStorageRoute(api)
@@ -1444,5 +1447,56 @@ class ExtensionJsBridgeRouter(
             result.put(ctx)
         }
         return result
+    }
+
+    private fun handleSubtleCryptoHost(op: String, args: JSONArray): Any {
+        val req = args.optJSONObject(0) ?: throw IllegalArgumentException("Missing crypto payload")
+        val alg = req.optString("algorithm", "").uppercase(java.util.Locale.ROOT)
+        return when (op) {
+            "encrypt", "decrypt" -> {
+                val keyBytes = android.util.Base64.decode(req.optString("keyBase64", ""), android.util.Base64.DEFAULT)
+                val dataBytes = android.util.Base64.decode(req.optString("dataBase64", ""), android.util.Base64.DEFAULT)
+                val ivBytes = android.util.Base64.decode(req.optString("ivBase64", ""), android.util.Base64.DEFAULT)
+                val mode = if (op == "encrypt") javax.crypto.Cipher.ENCRYPT_MODE else javax.crypto.Cipher.DECRYPT_MODE
+                val secretKey = javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
+                val cipher = when (alg) {
+                    "AES-GCM" -> {
+                        val tagLen = req.optInt("tagLength", 128)
+                        javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").apply {
+                            init(mode, secretKey, javax.crypto.spec.GCMParameterSpec(tagLen, ivBytes))
+                            val aadB64 = req.optString("aadBase64", "")
+                            if (aadB64.isNotEmpty()) {
+                                updateAAD(android.util.Base64.decode(aadB64, android.util.Base64.DEFAULT))
+                            }
+                        }
+                    }
+                    "AES-CBC" -> javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding").apply {
+                        init(mode, secretKey, javax.crypto.spec.IvParameterSpec(ivBytes))
+                    }
+                    else -> throw IllegalArgumentException("Unsupported SubtleCrypto cipher: $alg")
+                }
+                val out = cipher.doFinal(dataBytes)
+                JSONObject().put("dataBase64", android.util.Base64.encodeToString(out, android.util.Base64.NO_WRAP))
+            }
+            "deriveBits" -> {
+                val keyBytes = android.util.Base64.decode(req.optString("keyBase64", ""), android.util.Base64.DEFAULT)
+                val saltBytes = android.util.Base64.decode(req.optString("saltBase64", ""), android.util.Base64.DEFAULT)
+                val iterations = req.optInt("iterations", 100000).coerceAtLeast(1)
+                val lengthBits = req.optInt("length", 256).coerceAtLeast(8)
+                val hash = req.optString("hash", "SHA-256").uppercase(java.util.Locale.ROOT).replace("-", "")
+                val jceAlg = when (hash) {
+                    "SHA1" -> "PBKDF2WithHmacSHA1"
+                    "SHA256" -> "PBKDF2WithHmacSHA256"
+                    "SHA384" -> "PBKDF2WithHmacSHA384"
+                    "SHA512" -> "PBKDF2WithHmacSHA512"
+                    else -> throw IllegalArgumentException("Unsupported PBKDF2 hash: $hash")
+                }
+                val chars = String(keyBytes, Charsets.UTF_8).toCharArray()
+                val spec = javax.crypto.spec.PBEKeySpec(chars, saltBytes, iterations, lengthBits)
+                val derived = javax.crypto.SecretKeyFactory.getInstance(jceAlg).generateSecret(spec).encoded
+                JSONObject().put("dataBase64", android.util.Base64.encodeToString(derived, android.util.Base64.NO_WRAP))
+            }
+            else -> throw IllegalArgumentException("Unsupported runtime.crypto operation: $op")
+        }
     }
 }
