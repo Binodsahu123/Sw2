@@ -526,12 +526,12 @@ object V8WorkerBootstrap {
 
                     // 7. Chrome Event implementation
                     var __eventObjects = {};
-                    function __createEvent(eventName) {
-                        if (eventName && __eventObjects[eventName]) return __eventObjects[eventName];
+                    function __createEvent(eventName, skipRegistry) {
+                        if (eventName && !skipRegistry && __eventObjects[eventName]) return __eventObjects[eventName];
                         var listeners = [];
                         var registered = false;
                         var registerWithHost = function(filter, extraInfoSpec) {
-                            if (eventName && (!registered || (eventName.indexOf('webRequest.') === 0 && (filter || extraInfoSpec)))) {
+                            if (eventName && !skipRegistry && (!registered || (eventName.indexOf('webRequest.') === 0 && (filter || extraInfoSpec)))) {
                                 registered = true;
                                 try {
                                     var regArgs = [eventName];
@@ -598,7 +598,7 @@ object V8WorkerBootstrap {
                                 return asyncExpected;
                             }
                         };
-                        if (eventName) __eventObjects[eventName] = eventObject;
+                        if (eventName && !skipRegistry) __eventObjects[eventName] = eventObject;
                         return eventObject;
                     }
 
@@ -608,8 +608,8 @@ object V8WorkerBootstrap {
                         this.channelId = channelId;
                         this.name = name || '';
                         this.sender = sender || { id: '${extensionId}' };
-                        this.onMessage = __createEvent();
-                        this.onDisconnect = __createEvent();
+                        this.onMessage = __createEvent('port.onMessage', true);
+                        this.onDisconnect = __createEvent('port.onDisconnect', true);
                         var self = this;
                         this.postMessage = function(msg) {
                             __callHost('runtime.portPostMessage', [channelId, msg]);
@@ -4178,18 +4178,43 @@ object V8WorkerBootstrap {
                         }
                         if (typeof global.IDBDatabase === 'undefined') {
                             global.IDBDatabase = function IDBDatabase() { __idbAttachEventTarget(this); };
+                            ['createObjectStore', 'deleteObjectStore', 'transaction', 'close'].forEach(function(m) {
+                                global.IDBDatabase.prototype[m] = function() {
+                                    throw new global.DOMException('Illegal invocation: IDBDatabase.' + m, 'InvalidStateError');
+                                };
+                            });
                         }
                         if (typeof global.IDBTransaction === 'undefined') {
                             global.IDBTransaction = function IDBTransaction() { __idbAttachEventTarget(this); };
+                            ['objectStore', 'abort', 'commit'].forEach(function(m) {
+                                global.IDBTransaction.prototype[m] = function() {
+                                    throw new global.DOMException('Illegal invocation: IDBTransaction.' + m, 'InvalidStateError');
+                                };
+                            });
                         }
                         if (typeof global.IDBObjectStore === 'undefined') {
                             global.IDBObjectStore = function IDBObjectStore() {};
+                            ['add', 'clear', 'count', 'createIndex', 'delete', 'deleteIndex', 'get', 'getAll', 'getAllKeys', 'getKey', 'index', 'openCursor', 'openKeyCursor', 'put'].forEach(function(m) {
+                                global.IDBObjectStore.prototype[m] = function() {
+                                    throw new global.DOMException('Illegal invocation: IDBObjectStore.' + m, 'InvalidStateError');
+                                };
+                            });
                         }
                         if (typeof global.IDBIndex === 'undefined') {
                             global.IDBIndex = function IDBIndex() {};
+                            ['count', 'get', 'getAll', 'getAllKeys', 'getKey', 'openCursor', 'openKeyCursor'].forEach(function(m) {
+                                global.IDBIndex.prototype[m] = function() {
+                                    throw new global.DOMException('Illegal invocation: IDBIndex.' + m, 'InvalidStateError');
+                                };
+                            });
                         }
                         if (typeof global.IDBCursor === 'undefined') {
                             global.IDBCursor = function IDBCursor() {};
+                            ['advance', 'continue', 'continuePrimaryKey', 'delete', 'update'].forEach(function(m) {
+                                global.IDBCursor.prototype[m] = function() {
+                                    throw new global.DOMException('Illegal invocation: IDBCursor.' + m, 'InvalidStateError');
+                                };
+                            });
                         }
                         if (typeof global.IDBCursorWithValue === 'undefined') {
                             global.IDBCursorWithValue = function IDBCursorWithValue() {};
@@ -4198,6 +4223,11 @@ object V8WorkerBootstrap {
                         }
                         if (typeof global.IDBFactory === 'undefined') {
                             global.IDBFactory = function IDBFactory() {};
+                            ['open', 'deleteDatabase', 'databases', 'cmp'].forEach(function(m) {
+                                global.IDBFactory.prototype[m] = function() {
+                                    throw new global.DOMException('Illegal invocation: IDBFactory.' + m, 'InvalidStateError');
+                                };
+                            });
                         }
                         if (typeof global.IDBVersionChangeEvent === 'undefined') {
                             global.IDBVersionChangeEvent = function IDBVersionChangeEvent(type, init) {
