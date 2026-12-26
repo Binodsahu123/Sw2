@@ -247,8 +247,21 @@ class WebViewIndexedDbProxy private constructor(
             <script>
             (function() {
               'use strict';
+              var LOGICAL_VERSIONS_KEY = '__orion_idb_logical_versions__';
               var dbs = Object.create(null); // prefixedName -> IDBDatabase
-              var pendingMeta = Object.create(null); // prefixedName -> logical version tracker
+              var pendingMeta = Object.create(null); // prefixedName -> persistent logical version tracker
+              try {
+                var savedMeta = JSON.parse(window.localStorage.getItem(LOGICAL_VERSIONS_KEY) || '{}');
+                if (savedMeta && typeof savedMeta === 'object') {
+                  Object.keys(savedMeta).forEach(function(k) {
+                    var v = Number(savedMeta[k]);
+                    if (v > 0) pendingMeta[k] = v;
+                  });
+                }
+              } catch (_) {}
+              function saveLogicalVersions() {
+                try { window.localStorage.setItem(LOGICAL_VERSIONS_KEY, JSON.stringify(pendingMeta)); } catch (_) {}
+              }
               var cryptoKeys = Object.create(null); // extId -> { keyId: CryptoKey }
               var cryptoKeySeq = 0;
 
@@ -560,6 +573,7 @@ class WebViewIndexedDbProxy private constructor(
                     delete pendingMeta[toDelete[i]];
                     await reqToPromise(indexedDB.deleteDatabase(toDelete[i]));
                   }
+                  saveLogicalVersions();
                   return { deleted: toDelete.length };
                 }
 
@@ -569,7 +583,22 @@ class WebViewIndexedDbProxy private constructor(
                   closeDb(pName);
                   var opened = await openRaw(pName, undefined, null);
                   var stores = readSchema(opened.db);
-                  var oldVer = opened.upgraded ? 0 : (curLogical > 0 ? curLogical : (stores.length === 0 ? 0 : opened.db.version));
+                  var oldVer;
+                  if (opened.upgraded) {
+                    oldVer = 0;
+                  } else if (curLogical > 0) {
+                    oldVer = curLogical;
+                  } else if (stores.length === 0) {
+                    oldVer = 0;
+                  } else if (reqVer !== undefined && reqVer < opened.db.version) {
+                    // Self-heal DBs whose internal Chromium version was bumped by runSchemaMutation
+                    // (e.g. v1 -> v3 for 2 object stores) before logicalVersions were persisted.
+                    oldVer = reqVer;
+                    pendingMeta[pName] = reqVer;
+                    saveLogicalVersions();
+                  } else {
+                    oldVer = opened.db.version;
+                  }
                   var targetVer = (reqVer !== undefined) ? reqVer : (oldVer > 0 ? oldVer : 1);
                   if (oldVer > 0 && reqVer !== undefined && reqVer < oldVer) {
                     throw new DOMException('Requested version (' + reqVer + ') is less than existing version (' + oldVer + ')', 'VersionError');
@@ -585,12 +614,14 @@ class WebViewIndexedDbProxy private constructor(
 
                 if (op === 'commitUpgrade') {
                   pendingMeta[pName] = Math.max(1, Number(req.version) || 1);
+                  saveLogicalVersions();
                   return { committed: true, version: pendingMeta[pName] };
                 }
 
                 if (op === 'deleteDatabase') {
                   closeDb(pName);
                   delete pendingMeta[pName];
+                  saveLogicalVersions();
                   await reqToPromise(indexedDB.deleteDatabase(pName));
                   return { deleted: true };
                 }
