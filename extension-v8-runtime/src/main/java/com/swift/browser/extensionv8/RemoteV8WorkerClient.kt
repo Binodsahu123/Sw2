@@ -166,6 +166,7 @@ class RemoteV8WorkerClient(
             payloadOrPath: String?,
             isFilePath: Boolean
         ) {
+            val decodeStartNs = System.nanoTime()
             val payload = try {
                 V8IpcPayloadCodec.decode(appContext, payloadOrPath, isFilePath)
             } catch (err: Throwable) {
@@ -176,6 +177,7 @@ class RemoteV8WorkerClient(
                 }
                 return
             }
+            val decodeMs = (System.nanoTime() - decodeStartNs) / 1_000_000L
             val handler = onHostApiCall
             if (handler == null) {
                 Log.e(TAG, "HOST_API_HANDLER_UNAVAILABLE: extension=$extensionId api=$apiName request=$requestId")
@@ -184,6 +186,7 @@ class RemoteV8WorkerClient(
                 }
                 return
             }
+            val dispatchStartNs = System.nanoTime()
             runCatching {
                 handler.invoke(extensionId, generationId, apiName, requestId, payload)
             }.onFailure { err ->
@@ -192,6 +195,11 @@ class RemoteV8WorkerClient(
                 ipcExecutor.execute {
                     resolveHostCall(extensionId, generationId, requestId, "", reason)
                 }
+            }
+            val dispatchMs = (System.nanoTime() - dispatchStartNs) / 1_000_000L
+            if (isFilePath || decodeMs >= 100L || dispatchMs >= 150L) {
+                val msg = "HOST_REQ_RECV ext=$extensionId gen=$generationId api=$apiName req=$requestId chars=${payload.length} file=$isFilePath decodeMs=$decodeMs dispatchMs=$dispatchMs"
+                if (decodeMs >= 100L || dispatchMs >= 150L) Log.w(TAG, msg) else Log.d(TAG, msg)
             }
         }
 
@@ -660,7 +668,13 @@ class RemoteV8WorkerClient(
         }
         try {
             val encoded = V8IpcPayloadCodec.encode(appContext, resultJson, "host_res")
+            val ipcStartNs = System.nanoTime()
             svc.resolveHostCall(extensionId, generationId, requestId, encoded.value, encoded.isFilePath, errorMsg)
+            val ipcMs = (System.nanoTime() - ipcStartNs) / 1_000_000L
+            if (encoded.isFilePath || encoded.encodeMs >= 50L || ipcMs >= 150L) {
+                val msg = "HOST_RES_IPC ext=$extensionId gen=$generationId req=$requestId chars=${encoded.payloadChars} file=${encoded.isFilePath} encodeMs=${encoded.encodeMs} ipcMs=$ipcMs err=${errorMsg.isNotBlank()}"
+                if (encoded.encodeMs >= 100L || ipcMs >= 250L) Log.w(TAG, msg) else Log.d(TAG, msg)
+            }
         } catch (t: Throwable) {
             pendingHostResolveCallbacks.remove(requestId)
             Log.w(TAG, "resolveHostCall IPC failed for $extensionId/$requestId", t)

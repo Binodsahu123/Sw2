@@ -389,8 +389,11 @@ object V8WorkerBootstrap {
                         return normalized;
                     }
 
-                    function __callHost(apiName, argsArray, callback) {
+                    function __callHost(apiName, argsArray, callback, onRequestId) {
                         var reqId = 'v8_req_' + (__reqCounter++) + '_' + Date.now();
+                        if (typeof onRequestId === 'function') {
+                            try { onRequestId(reqId); } catch (_) {}
+                        }
                         var isPromise = false;
                         var resolveFn = null;
                         var rejectFn = null;
@@ -3738,10 +3741,14 @@ object V8WorkerBootstrap {
                         var credentials = init.credentials || (isReq ? input.credentials : 'include') || 'include';
                         return new Promise(function(resolve, reject) {
                             var settled = false;
+                            var fetchReqId = null;
                             if (signal) {
                                 signal.addEventListener('abort', function() {
                                     if (!settled) {
                                         settled = true;
+                                        if (fetchReqId) {
+                                            __callHost('runtime.fetchAbort', [fetchReqId]);
+                                        }
                                         reject(signal.reason || new global.DOMException('The operation was aborted.', 'AbortError'));
                                     }
                                 });
@@ -3753,7 +3760,7 @@ object V8WorkerBootstrap {
                                 body: body,
                                 bodyBase64: bodyBase64,
                                 credentials: credentials
-                            }]).then(function(raw) {
+                            }], null, function(id) { fetchReqId = id; }).then(function(raw) {
                                 if (settled) return;
                                 settled = true;
                                 raw = raw || {};

@@ -84,6 +84,7 @@ class V8WorkerProcessService : Service() {
                 } else {
                     runCatching {
                         val encoded = V8IpcPayloadCodec.encode(applicationContext, payloadJson, "host_req")
+                        val ipcStartNs = System.nanoTime()
                         cb.onHostApiCall(
                             extensionId,
                             generationId,
@@ -92,6 +93,12 @@ class V8WorkerProcessService : Service() {
                             encoded.value,
                             encoded.isFilePath
                         )
+                        val ipcMs = (System.nanoTime() - ipcStartNs) / 1_000_000L
+                        if (encoded.isFilePath || encoded.encodeMs >= 50L || ipcMs >= 150L ||
+                            apiName.startsWith("indexeddb.") || apiName == "runtime.fetch") {
+                            val msg = "HOST_REQ_IPC ext=$extensionId gen=$generationId api=$apiName req=$requestId chars=${encoded.payloadChars} file=${encoded.isFilePath} encodeMs=${encoded.encodeMs} ipcMs=$ipcMs"
+                            if (encoded.encodeMs >= 100L || ipcMs >= 250L) Log.w(TAG, msg) else Log.d(TAG, msg)
+                        }
                     }.onFailure { err ->
                         val reason = "HOST_API_FORWARD_FAILED: $apiName: ${err.message ?: err.javaClass.simpleName}"
                         Log.e(TAG, "HOST_API_FORWARD_FAILED: extension=$extensionId api=$apiName request=$requestId", err)
@@ -298,6 +305,7 @@ class V8WorkerProcessService : Service() {
             isFilePath: Boolean,
             errorMsg: String
         ) {
+            val decodeStartNs = System.nanoTime()
             val resultJson = try {
                 V8IpcPayloadCodec.decode(applicationContext, resultOrPath, isFilePath)
             } catch (err: Throwable) {
@@ -321,6 +329,11 @@ class V8WorkerProcessService : Service() {
                     }
                 }
                 return
+            }
+            val decodeMs = (System.nanoTime() - decodeStartNs) / 1_000_000L
+            if (isFilePath || decodeMs >= 100L) {
+                val msg = "HOST_RES_DECODE ext=$extensionId gen=$generationId req=$requestId chars=${resultJson.length} file=$isFilePath decodeMs=$decodeMs"
+                if (decodeMs >= 100L) Log.w(TAG, msg) else Log.d(TAG, msg)
             }
             workerManager.resolveHostCall(
                 extensionId = extensionId,

@@ -3,9 +3,16 @@ package com.swift.browser.extensionv8
 import android.util.Log
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 object V8RuntimeBridge {
     private const val TAG = "V8RuntimeBridge"
+    private const val SLOW_STAGE_WARN_MS = 150L
+    private const val HOST_API_CORE_THREADS = 2
+    private const val HOST_API_MAX_THREADS = 4
 
     interface HostApiHandler {
         fun onHostApiCall(extensionId: String, generationId: Int, apiName: String, requestId: String, payloadJson: String)
@@ -28,18 +35,24 @@ object V8RuntimeBridge {
     @Volatile private var hostApiHandler: HostApiHandler? = null
     @Volatile private var workerEventListener: WorkerEventListener? = null
     private val workerCallbacks = java.util.concurrent.ConcurrentHashMap<String, PerWorkerCallbacks>()
+    private val hostApiThreadCounter = AtomicInteger(1)
 
     // Native callbacks must not synchronously re-enter the V8 isolate while it holds
     // its context mutex. Fast control-plane calls (listener registration, keepalive, timers)
-    // run inline without blocking, while general Chrome host API calls are serialized off
-    // the JNI stack onto a dedicated ordered executor so native mutexes are never held across
-    // blocking bridge/UI/network work.
+    // run inline without blocking. General Chrome host API calls are dispatched off the JNI
+    // stack onto a bounded multi-thread pool so a slow payload spill or stalled Binder call
+    // can never head-of-line block unrelated indexeddb/storage/fetch calls.
     private val callbackExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "OrionV8Bridge").apply { isDaemon = true }
     }
-    private val hostApiExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "OrionV8HostApi").apply { isDaemon = true }
-    }
+    private val hostApiExecutor: ExecutorService = ThreadPoolExecutor(
+        HOST_API_CORE_THREADS,
+        HOST_API_MAX_THREADS,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(),
+        { r -> Thread(r, "OrionV8HostApi-${hostApiThreadCounter.getAndIncrement()}").apply { isDaemon = true } }
+    ).apply { allowCoreThreadTimeOut(true) }
 
     private fun workerKey(extensionId: String, generationId: Int): String = "$extensionId#$generationId"
 
@@ -61,7 +74,8 @@ object V8RuntimeBridge {
 
     @JvmStatic
     fun onHostApiCallFromNative(extensionId: String, generationId: Int, apiName: String, requestId: String, payloadJson: String) {
-        Log.d(TAG, "Host API call from native: ext=$extensionId, gen=$generationId, api=$apiName, req=$requestId")
+        val enqueuedNs = System.nanoTime()
+        val payloadBytes = payloadJson.length
         val perWorker = workerCallbacks[workerKey(extensionId, generationId)]
         val isSyncControlCall = apiName == "runtime.registerEventListener" ||
             apiName == "runtime.unregisterEventListener" ||
@@ -70,6 +84,8 @@ object V8RuntimeBridge {
             apiName == "runtime.clearTimer"
 
         val dispatch = {
+            val startedNs = System.nanoTime()
+            val queueMs = (startedNs - enqueuedNs) / 1_000_000L
             runCatching {
                 when (apiName) {
                     "runtime.setTimer" -> {
@@ -97,6 +113,12 @@ object V8RuntimeBridge {
                 hostApiHandler?.onHostApiCall(extensionId, generationId, apiName, requestId, payloadJson)
             }.onFailure { err ->
                 Log.e(TAG, "Host API dispatch failed for $extensionId/$apiName/$requestId", err)
+            }
+            val execMs = (System.nanoTime() - startedNs) / 1_000_000L
+            if (!isSyncControlCall && (queueMs >= SLOW_STAGE_WARN_MS || execMs >= SLOW_STAGE_WARN_MS ||
+                    apiName.startsWith("indexeddb.") || apiName == "runtime.fetch")) {
+                val logMsg = "HOST_INGRESS ext=$extensionId gen=$generationId api=$apiName req=$requestId bytes=$payloadBytes queueMs=$queueMs execMs=$execMs"
+                if (queueMs >= SLOW_STAGE_WARN_MS || execMs >= SLOW_STAGE_WARN_MS) Log.w(TAG, logMsg) else Log.d(TAG, logMsg)
             }
             Unit
         }

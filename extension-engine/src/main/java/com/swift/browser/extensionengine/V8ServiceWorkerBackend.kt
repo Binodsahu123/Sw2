@@ -223,17 +223,23 @@ class V8ServiceWorkerBackend(
             Log.e(TAG, "Uncaught coroutine exception in V8ServiceWorkerBackend", t)
         }
     )
+    // Separate OkHttp timeouts kept strictly below ServiceWorkerRegistry's 30s sweep
+    // and V8WorkerBootstrap's 35s JS watchdog so network stalls fail fast with clear
+    // diagnostics instead of lingering as generic REQUEST_TIMEOUT / watchdog errors.
+    // OkHttp's readTimeout covers both response-header wait and stalled body reads;
+    // callTimeout enforces the hard end-to-end request deadline.
     private val sharedOkHttpClient: OkHttpClient by lazy {
         ExtensionProxyAdapter.applyToOkHttpBuilder(
             OkHttpClient.Builder()
                 .followRedirects(false)
                 .followSslRedirects(false)
-                .connectTimeout(15, TimeUnit.SECONDS)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
-                .writeTimeout(20, TimeUnit.SECONDS)
                 .callTimeout(25, TimeUnit.SECONDS)
         ).build()
     }
+    private val activeFetchCalls = java.util.concurrent.ConcurrentHashMap<String, okhttp3.Call>()
 
     private var runtimeBridgeProvider: ((Any) -> Any)? = null
     private var contextAwareRuntimeBridgeProvider: ((Any, ExtensionContextType) -> Any)? = null
@@ -387,13 +393,20 @@ class V8ServiceWorkerBackend(
         // spinning forever).
         serviceWorkerRegistry.onRequestTerminated = { request, reason ->
             pendingMessageBusResponses.remove(request.requestId)
+            activeFetchCalls.remove(request.requestId)?.cancel()
+            val elapsedMs = (System.currentTimeMillis() - request.createdAt).coerceAtLeast(0L)
+            Log.w(
+                TAG,
+                "REQUEST_TERMINATED ext=${request.extensionId} gen=${request.workerGeneration} api=${request.owner} req=${request.requestId} reason=$reason elapsedMs=$elapsedMs"
+            )
             recordApiDiagnostic(
                 extensionId = request.extensionId,
                 apiName = request.owner,
                 requestId = request.requestId,
                 generationId = request.workerGeneration,
                 success = false,
-                errorMessage = reason
+                errorMessage = reason,
+                latencyMs = elapsedMs
             )
             resolveHostCall(
                 request.extensionId,
@@ -1427,10 +1440,26 @@ class V8ServiceWorkerBackend(
             return
         }
 
+        // 4. Real host-backed fetch abort cancellation hook (AbortSignal / timeout cleanup).
+        if (apiName == "runtime.fetchAbort") {
+            val targetRequestId = args.optString(0, "").trim()
+            val activeCall = if (targetRequestId.isNotEmpty()) activeFetchCalls.remove(targetRequestId) else null
+            val aborted = if (activeCall != null) {
+                activeCall.cancel()
+                Log.d(TAG, "FETCH_ABORTED ext=$extensionId gen=$generationId targetReq=$targetRequestId")
+                true
+            } else {
+                false
+            }
+            resolveHostCall(extensionId, generationId, requestId, JSONObject().put("aborted", aborted).toString(), "")
+            return
+        }
+
         // 4. Real host-backed fetch for native worker contexts.
         // Supports extension-local packaged resources (chrome-extension://<id>/..., relative paths),
         // data: URIs, and DNR/WebRequest-gated http(s) network fetches.
         if (apiName == "runtime.fetch") {
+            val fetchEnqueuedAt = System.currentTimeMillis()
             val req = args.optJSONObject(0) ?: JSONObject()
             val initialUrl = req.optString("url", "").trim()
             if (initialUrl.isEmpty()) {
@@ -1485,60 +1514,65 @@ class V8ServiceWorkerBackend(
             }
             val bodyText = if (req.isNull("body")) null else req.optString("body", "")
             val bodyBase64 = if (req.isNull("bodyBase64")) null else req.optString("bodyBase64", "").takeIf { it.isNotEmpty() }
-            val adapter = webRequestAdapter
-            val stableRequestId = adapter?.idMapper?.getOrCreateRequestId("service-worker:$extensionId:$generationId:$requestId") ?: requestId
-            var currentUrl = initialUrl
-            var currentHeaders = originalHeaders
-            var redirectChain = mutableListOf(initialUrl)
-            var redirectCount = 0
-            var requestContext = ExtensionNetworkRequestContext(
-                requestId = stableRequestId,
-                url = currentUrl,
-                method = method,
-                resourceType = "xmlhttprequest",
-                tabId = -1,
-                frameId = 0,
-                parentFrameId = -1,
-                documentId = null,
-                documentUrl = "chrome-extension://$extensionId",
-                isPrivate = isPrivate,
-                privateSessionId = null,
-                requestHeaders = currentHeaders,
-                isForMainFrame = false,
-                initiator = "chrome-extension://$extensionId",
-                origin = "chrome-extension://$extensionId",
-                redirectChain = redirectChain,
-                windowId = if (isPrivate) 2 else 1
-            )
-            var modifyRules = emptyList<DnrHeader>()
-            var responseRules = emptyList<DnrHeader>()
-            var decision: WebRequestInterceptResult = adapter?.interceptRequest(requestContext) ?: WebRequestInterceptResult.Continue
-            while (decision is WebRequestInterceptResult.Redirect) {
-                val target = decision.redirectUrl
-                if (target.isBlank() || target == currentUrl || redirectChain.contains(target) || redirectCount >= 10) {
-                    adapter?.notifyEvent("onErrorOccurred", requestContext, JSONObject().put("error", "DNR_REDIRECT_LOOP"))
-                    resolveHostCall(extensionId, generationId, requestId, "", "DNR redirect loop")
-                    return
-                }
-                adapter?.notifyEvent("onBeforeRedirect", requestContext, JSONObject().put("redirectUrl", target).put("extensionRedirect", true))
-                redirectCount++
-                redirectChain.add(target)
-                currentUrl = target
-                requestContext = requestContext.copy(url = currentUrl, redirectChain = redirectChain.toList())
-                decision = adapter?.interceptRequest(requestContext) ?: WebRequestInterceptResult.Continue
-            }
-            if (decision is WebRequestInterceptResult.Blocked) {
-                adapter?.notifyEvent("onErrorOccurred", requestContext, JSONObject().put("error", "net::ERR_BLOCKED_BY_CLIENT"))
-                resolveHostCall(extensionId, generationId, requestId, "", "Network request blocked by declarativeNetRequest")
-                return
-            }
-            if (decision is WebRequestInterceptResult.ModifyHeaders) {
-                modifyRules = decision.requestHeaders
-                responseRules = decision.responseHeaders
-                currentHeaders = applyHeaderRules(currentHeaders, modifyRules)
-                requestContext = requestContext.copy(requestHeaders = currentHeaders)
-            }
+            // Run DNR/WebRequest interception and OkHttp execution off the Binder thread so
+            // slow rules or network I/O never stall incoming host API calls.
             backendScope.launch {
+                val startedAt = System.currentTimeMillis()
+                val queueMs = startedAt - fetchEnqueuedAt
+                val adapter = webRequestAdapter
+                val stableRequestId = adapter?.idMapper?.getOrCreateRequestId("service-worker:$extensionId:$generationId:$requestId") ?: requestId
+                var currentUrl = initialUrl
+                var currentHeaders = originalHeaders
+                val redirectChain = mutableListOf(initialUrl)
+                var redirectCount = 0
+                var requestContext = ExtensionNetworkRequestContext(
+                    requestId = stableRequestId,
+                    url = currentUrl,
+                    method = method,
+                    resourceType = "xmlhttprequest",
+                    tabId = -1,
+                    frameId = 0,
+                    parentFrameId = -1,
+                    documentId = null,
+                    documentUrl = "chrome-extension://$extensionId",
+                    isPrivate = isPrivate,
+                    privateSessionId = null,
+                    requestHeaders = currentHeaders,
+                    isForMainFrame = false,
+                    initiator = "chrome-extension://$extensionId",
+                    origin = "chrome-extension://$extensionId",
+                    redirectChain = redirectChain,
+                    windowId = if (isPrivate) 2 else 1
+                )
+                var modifyRules = emptyList<DnrHeader>()
+                var responseRules = emptyList<DnrHeader>()
+                var decision: WebRequestInterceptResult = adapter?.interceptRequest(requestContext) ?: WebRequestInterceptResult.Continue
+                while (decision is WebRequestInterceptResult.Redirect) {
+                    val target = decision.redirectUrl
+                    if (target.isBlank() || target == currentUrl || redirectChain.contains(target) || redirectCount >= 10) {
+                        adapter?.notifyEvent("onErrorOccurred", requestContext, JSONObject().put("error", "DNR_REDIRECT_LOOP"))
+                        resolveHostCall(extensionId, generationId, requestId, "", "DNR redirect loop")
+                        return@launch
+                    }
+                    adapter?.notifyEvent("onBeforeRedirect", requestContext, JSONObject().put("redirectUrl", target).put("extensionRedirect", true))
+                    redirectCount++
+                    redirectChain.add(target)
+                    currentUrl = target
+                    requestContext = requestContext.copy(url = currentUrl, redirectChain = redirectChain.toList())
+                    decision = adapter?.interceptRequest(requestContext) ?: WebRequestInterceptResult.Continue
+                }
+                if (decision is WebRequestInterceptResult.Blocked) {
+                    adapter?.notifyEvent("onErrorOccurred", requestContext, JSONObject().put("error", "net::ERR_BLOCKED_BY_CLIENT"))
+                    resolveHostCall(extensionId, generationId, requestId, "", "Network request blocked by declarativeNetRequest")
+                    return@launch
+                }
+                if (decision is WebRequestInterceptResult.ModifyHeaders) {
+                    modifyRules = decision.requestHeaders
+                    responseRules = decision.responseHeaders
+                    currentHeaders = applyHeaderRules(currentHeaders, modifyRules)
+                    requestContext = requestContext.copy(requestHeaders = currentHeaders)
+                }
+                var call: okhttp3.Call? = null
                 try {
                     val builder = Request.Builder().url(currentUrl)
                     currentHeaders.forEach { (key, value) -> builder.header(key, value) }
@@ -1560,7 +1594,15 @@ class V8ServiceWorkerBackend(
                     val finalRequest = builder.build()
                     adapter?.notifyEvent("onBeforeSendHeaders", requestContext, headersToJson(currentHeaders, "requestHeaders"))
                     adapter?.notifyEvent("onSendHeaders", requestContext, headersToJson(currentHeaders, "requestHeaders"))
-                    sharedOkHttpClient.newCall(finalRequest).execute().use { response ->
+                    call = sharedOkHttpClient.newCall(finalRequest)
+                    activeFetchCalls[requestId] = call
+                    val stillPending = serviceWorkerRegistry?.getWorker(extensionId)?.pendingRequests?.containsKey(requestId) ?: true
+                    if (!stillPending) {
+                        call.cancel()
+                        Log.d(TAG, "FETCH_SKIPPED_TERMINATED ext=$extensionId gen=$generationId req=$requestId queueMs=$queueMs")
+                        return@launch
+                    }
+                    call.execute().use { response ->
                         val responseHeaderMap = response.headers.toMultimap().mapValues { it.value.joinToString(", ") }
                         val finalResponseHeaders = applyHeaderRules(responseHeaderMap, responseRules)
                         adapter?.notifyEvent("onHeadersReceived", requestContext, headersToJson(finalResponseHeaders, "responseHeaders").put("statusCode", response.code))
@@ -1578,6 +1620,9 @@ class V8ServiceWorkerBackend(
                                 val buffer = ByteArray(8192)
                                 var total = 0L
                                 while (true) {
+                                    if (call.isCanceled()) {
+                                        throw java.io.IOException("Canceled")
+                                    }
                                     val read = input.read(buffer)
                                     if (read < 0) break
                                     total += read
@@ -1602,12 +1647,24 @@ class V8ServiceWorkerBackend(
                             put("bodyBase64", base64)
                             put("headers", responseHeaders)
                         }
+                        val execMs = System.currentTimeMillis() - startedAt
+                        if (execMs >= 2000L || queueMs >= 200L) {
+                            Log.i(TAG, "FETCH_DONE ext=$extensionId gen=$generationId req=$requestId status=${response.code} bytes=${bodyBytes.size} queueMs=$queueMs execMs=$execMs")
+                        }
                         adapter?.notifyEvent("onCompleted", requestContext, JSONObject().put("statusCode", response.code))
                         resolveHostCall(extensionId, generationId, requestId, out.toString(), "")
                     }
                 } catch (t: Throwable) {
-                    adapter?.notifyEvent("onErrorOccurred", requestContext, JSONObject().put("error", t.message ?: "fetch failed"))
-                    resolveHostCall(extensionId, generationId, requestId, "", t.message ?: "fetch failed")
+                    val execMs = System.currentTimeMillis() - startedAt
+                    val canceled = call?.isCanceled() == true || (t is java.io.IOException && t.message?.contains("Canceled", ignoreCase = true) == true)
+                    val errText = if (canceled) "FETCH_ABORTED" else (t.message ?: "fetch failed")
+                    Log.w(TAG, "FETCH_FAILED ext=$extensionId gen=$generationId req=$requestId canceled=$canceled queueMs=$queueMs execMs=$execMs error=$errText")
+                    adapter?.notifyEvent("onErrorOccurred", requestContext, JSONObject().put("error", errText))
+                    resolveHostCall(extensionId, generationId, requestId, "", errText)
+                } finally {
+                    if (call != null) {
+                        activeFetchCalls.remove(requestId, call)
+                    }
                 }
             }
             return
@@ -1911,6 +1968,13 @@ class V8ServiceWorkerBackend(
                         )
                     }
                     val resultJson = ApiErrorFormatter.serializeResult(result)
+                    val queueMs = startedAt - enqueuedAt
+                    val execMs = System.currentTimeMillis() - startedAt
+                    if (apiName.startsWith("indexeddb.") || apiName.startsWith("runtime.crypto.")) {
+                        if (queueMs >= 200L || execMs >= 500L) {
+                            Log.w(TAG, "HOST_API_SLOW ext=$extensionId gen=$generationId api=$apiName req=$requestId bytes=$payloadBytes queueMs=$queueMs execMs=$execMs")
+                        }
+                    }
                     resolveHostCall(
                         extensionId = extensionId,
                         generationId = generationId,

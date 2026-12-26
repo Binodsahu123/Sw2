@@ -230,6 +230,11 @@ class ServiceWorkerRegistry(
                 pending.state = ServiceWorkerRequestState.EXPIRED
                 workers[id]?.pendingRequests?.remove(requestId)
                 workers[id]?.removeKeepalive(requestId)
+                val elapsedMs = (System.currentTimeMillis() - pending.createdAt).coerceAtLeast(0L)
+                android.util.Log.w(
+                    "ServiceWorkerRegistry",
+                    "SW_REQUEST_TIMEOUT ext=$id gen=${pending.workerGeneration} api=${pending.owner} req=$requestId elapsedMs=$elapsedMs timeoutMs=$timeoutMs"
+                )
                 onRequestTerminated?.invoke(pending, "REQUEST_TIMEOUT")
             }
         }, timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
