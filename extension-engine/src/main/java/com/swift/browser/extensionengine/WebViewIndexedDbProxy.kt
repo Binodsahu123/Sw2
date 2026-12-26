@@ -51,7 +51,13 @@ class WebViewIndexedDbProxy private constructor(
 
     private val pendingCalls = ConcurrentHashMap<String, CompletableDeferred<Any?>>()
 
+    @Volatile
+    private var lastStage = "idle"
+
+    fun debugState(): String = "pageReady=$pageReady hasWebView=${webView != null} pending=${pendingCalls.size} lastStage=$lastStage"
+
     suspend fun dispatchAsync(extId: String, op: String, req: JSONObject): Any {
+        lastStage = "ensure_ready:$op"
         ensureReadyAsync()
         val callId = "idb_${reqSeq.incrementAndGet()}"
         val payload = JSONObject(req.toString()).apply {
@@ -63,21 +69,26 @@ class WebViewIndexedDbProxy private constructor(
         pendingCalls[callId] = deferred
 
         val jsEnvelope = payload.toString()
+        val payloadLen = jsEnvelope.length
+        lastStage = "posting:$op:$payloadLen"
         mainHandler.post {
             val wv = webView
             if (wv == null) {
                 deferred.completeExceptionally(IllegalStateException("WEBVIEW_IDB_PROXY_UNAVAILABLE"))
                 return@post
             }
+            lastStage = "eval:$op:$payloadLen"
             wv.evaluateJavascript("window.__orionIdbProxyHandle(${JSONObject.quote(jsEnvelope)});", null)
         }
 
         return try {
             withTimeout(RPC_TIMEOUT_MS) {
-                deferred.await() ?: JSONObject()
+                val res = deferred.await() ?: JSONObject()
+                lastStage = "done:$op"
+                res
             }
         } catch (t: kotlinx.coroutines.TimeoutCancellationException) {
-            throw IllegalStateException("WEBVIEW_IDB_TIMEOUT: indexeddb.$op (callId=$callId)")
+            throw IllegalStateException("WEBVIEW_IDB_TIMEOUT: indexeddb.$op (callId=$callId bytes=$payloadLen ${debugState()})")
         } finally {
             pendingCalls.remove(callId)
         }
@@ -175,6 +186,7 @@ class WebViewIndexedDbProxy private constructor(
         try {
             val msg = JSONObject(raw)
             if (msg.optString("type") == "ready") {
+                lastStage = "ready"
                 notifyReady(success = true)
                 return
             }

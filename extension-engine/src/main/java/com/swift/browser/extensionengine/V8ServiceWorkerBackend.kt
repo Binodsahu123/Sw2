@@ -1883,16 +1883,32 @@ class V8ServiceWorkerBackend(
 
         if (bridge is RuntimeBridge) {
             val sender = bridge.buildSender(extensionId)
+            val enqueuedAt = System.currentTimeMillis()
+            val payloadBytes = payloadJson.length
             backendScope.launch {
+                val startedAt = System.currentTimeMillis()
                 try {
-                    val result = bridge.jsRouter.handleCall(
-                        sender = sender,
-                        api = apiName,
-                        args = args,
-                        isPrivate = sender.isPrivate,
-                        privateSessionId = sender.privateSessionId,
-                        browserDelegate = bridge.delegate
-                    )
+                    val result = if (apiName.startsWith("indexeddb.") || apiName.startsWith("runtime.crypto.")) {
+                        kotlinx.coroutines.withTimeout(22_000L) {
+                            bridge.jsRouter.handleCall(
+                                sender = sender,
+                                api = apiName,
+                                args = args,
+                                isPrivate = sender.isPrivate,
+                                privateSessionId = sender.privateSessionId,
+                                browserDelegate = bridge.delegate
+                            )
+                        }
+                    } else {
+                        bridge.jsRouter.handleCall(
+                            sender = sender,
+                            api = apiName,
+                            args = args,
+                            isPrivate = sender.isPrivate,
+                            privateSessionId = sender.privateSessionId,
+                            browserDelegate = bridge.delegate
+                        )
+                    }
                     val resultJson = ApiErrorFormatter.serializeResult(result)
                     resolveHostCall(
                         extensionId = extensionId,
@@ -1902,7 +1918,12 @@ class V8ServiceWorkerBackend(
                         errorMsg = ""
                     )
                 } catch (e: Throwable) {
-                    val chromeError = ApiErrorFormatter.toChromeError(apiName, e)
+                    val queueMs = startedAt - enqueuedAt
+                    val execMs = System.currentTimeMillis() - startedAt
+                    val diagSuffix = if (apiName.startsWith("indexeddb.") || apiName.startsWith("runtime.crypto.")) {
+                        " [bytes=$payloadBytes queueMs=$queueMs execMs=$execMs]"
+                    } else ""
+                    val chromeError = ApiErrorFormatter.toChromeError(apiName, e) + diagSuffix
                     Log.w(TAG, "Host API call failed: ext=$extensionId api=$apiName code=${ApiErrorFormatter.errorCodeFor(e)} error=$chromeError", e)
                     resolveHostCall(
                         extensionId = extensionId,
