@@ -397,14 +397,14 @@ object V8WorkerBootstrap {
                         var pending;
 
                         if (typeof callback === 'function') {
-                            pending = { callback: callback, isPromise: false, apiName: apiName, timeoutId: null };
+                            pending = { callback: callback, isPromise: false, apiName: apiName, payloadBytes: -1, timeoutId: null };
                         } else {
                             isPromise = true;
                             var p = new Promise(function(resolve, reject) {
                                 resolveFn = resolve;
                                 rejectFn = reject;
                             });
-                            pending = { resolve: resolveFn, reject: rejectFn, isPromise: true, apiName: apiName, timeoutId: null };
+                            pending = { resolve: resolveFn, reject: rejectFn, isPromise: true, apiName: apiName, payloadBytes: -1, timeoutId: null };
                         }
                         __pendingCalls[reqId] = pending;
 
@@ -412,13 +412,15 @@ object V8WorkerBootstrap {
                         // callback disappears. This is deliberately shorter than the host
                         // request-registry timeout so the extension receives a useful error.
                         pending.timeoutId = global.setTimeout(function() {
-                            __completeHostCallError(reqId, 'EXTENSION_API_REQUEST_TIMEOUT: ' + apiName + ' (requestId=' + reqId + ')');
-                            console.error('Extension API request timed out: ' + apiName + ' requestId=' + reqId);
+                            var detail = 'EXTENSION_API_REQUEST_TIMEOUT: ' + apiName + ' (requestId=' + reqId + ' bytes=' + pending.payloadBytes + ')';
+                            __completeHostCallError(reqId, detail);
+                            console.error('Extension API request timed out: ' + apiName + ' requestId=' + reqId + ' bytes=' + pending.payloadBytes);
                         }, 35000);
 
                         try {
                             var normalizedArgs = __serializeHostArgs(apiName, argsArray);
                             var payloadStr = __safeStringify({ args: normalizedArgs });
+                            pending.payloadBytes = payloadStr.length;
                             if (typeof global.__orionNativeHostBridge !== 'function') {
                                 throw new Error('NATIVE_HOST_BRIDGE_UNAVAILABLE');
                             }
