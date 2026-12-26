@@ -61,7 +61,9 @@ data class ExtensionDiagnosticEvent(
     val sourceFile: String? = null,
     val lineNumber: Int? = null,
     val columnNumber: Int? = null,
-    val requestId: String? = null
+    val requestId: String? = null,
+    val stage: String? = null,
+    val suggestedFix: String? = null
 )
 
 class ExtensionDebuggerEngine {
@@ -87,7 +89,7 @@ class ExtensionDebuggerEngine {
         }
 
         // Mirror errors to legacy logs list if category/level warrants it
-        if (event.level == "ERROR" || event.errorMessage != null) {
+        if (event.level == "ERROR" || (event.errorMessage != null && event.level != "WARN")) {
             logError(
                 extensionId = event.extensionId,
                 extensionName = event.extensionName.ifBlank { event.extensionId },

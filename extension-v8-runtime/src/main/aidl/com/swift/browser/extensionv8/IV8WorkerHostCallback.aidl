@@ -10,4 +10,5 @@ interface IV8WorkerHostCallback {
     oneway void onHostCallResolved(String extensionId, int generationId, String requestId, boolean delivered, String reason);
     oneway void onWorkerCrash(String extensionId, int generationId, String reason);
     oneway void onConsoleLog(String extensionId, int generationId, String level, String message);
+    oneway void onRuntimeDiagnostic(String extensionId, int generationId, String level, String stage, String sourceFile, int lineNumber, String code, String message);
 }

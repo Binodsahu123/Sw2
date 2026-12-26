@@ -58,6 +58,8 @@ private:
         uint64_t leaseId = 0;
         std::string extensionId;
         int32_t generationId = 0;
+        std::string stage;
+        uint64_t timeoutMs = 15000ULL;
         uint64_t deadlineMs = 0;
         bool terminated = false;
     };

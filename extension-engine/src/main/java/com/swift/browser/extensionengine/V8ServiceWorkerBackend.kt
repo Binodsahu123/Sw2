@@ -92,12 +92,43 @@ class V8ServiceWorkerBackend(
                 handleHostApiCall(extensionId, generationId, apiName, requestId, payloadJson)
             }.onFailure { err ->
                 Log.e(TAG, "Uncaught error handling host API call ext=$extensionId api=$apiName req=$requestId", err)
-                recordApiDiagnostic(extensionId, apiName, requestId, generationId, false, err.message ?: err.javaClass.simpleName)
-                resolveHostCall(extensionId, generationId, requestId, "", err.message ?: "HOST_API_ERROR")
+                recordApiDiagnostic(
+                    extensionId = extensionId,
+                    apiName = apiName,
+                    requestId = requestId,
+                    generationId = generationId,
+                    success = false,
+                    errorMessage = err.message ?: err.javaClass.simpleName,
+                    fallbackSourceFile = "V8ServiceWorkerBackend.kt",
+                    fallbackLineNumber = 94,
+                    throwable = err
+                )
+                resolveHostCall(
+                    extensionId,
+                    generationId,
+                    requestId,
+                    "",
+                    err.message ?: "HOST_API_ERROR",
+                    throwable = err,
+                    fallbackSourceFile = "V8ServiceWorkerBackend.kt",
+                    fallbackLineNumber = 94
+                )
             }
         }
         client.onConsoleLog = { extensionId, _, level, message ->
             recordWorkerConsoleEvent(extensionId, level, message)
+        }
+        client.onRuntimeDiagnostic = { extensionId, generationId, level, stage, sourceFile, lineNumber, code, message ->
+            recordRuntimeDiagnostic(
+                extensionId = extensionId,
+                generationId = generationId,
+                level = level,
+                stage = stage,
+                sourceFile = sourceFile,
+                lineNumber = lineNumber,
+                code = code,
+                message = message
+            )
         }
         client.onWorkerCrash = { extensionId, reason ->
             val breadcrumb = runCatching {
@@ -127,12 +158,43 @@ class V8ServiceWorkerBackend(
                 handleHostApiCall(extensionId, generationId, apiName, requestId, payloadJson)
             }.onFailure { err ->
                 Log.e(TAG, "Uncaught error handling local V8 host API call ext=$extensionId api=$apiName req=$requestId", err)
-                recordApiDiagnostic(extensionId, apiName, requestId, generationId, false, err.message ?: err.javaClass.simpleName)
-                resolveHostCall(extensionId, generationId, requestId, "", err.message ?: "HOST_API_ERROR")
+                recordApiDiagnostic(
+                    extensionId = extensionId,
+                    apiName = apiName,
+                    requestId = requestId,
+                    generationId = generationId,
+                    success = false,
+                    errorMessage = err.message ?: err.javaClass.simpleName,
+                    fallbackSourceFile = "V8ServiceWorkerBackend.kt",
+                    fallbackLineNumber = 129,
+                    throwable = err
+                )
+                resolveHostCall(
+                    extensionId,
+                    generationId,
+                    requestId,
+                    "",
+                    err.message ?: "HOST_API_ERROR",
+                    throwable = err,
+                    fallbackSourceFile = "V8ServiceWorkerBackend.kt",
+                    fallbackLineNumber = 129
+                )
             }
         }
         rt.workerManager.onConsoleLog = { extensionId, _, level, message ->
             recordWorkerConsoleEvent(extensionId, level, message)
+        }
+        rt.workerManager.onRuntimeDiagnostic = { extensionId, generationId, level, stage, sourceFile, lineNumber, code, message ->
+            recordRuntimeDiagnostic(
+                extensionId = extensionId,
+                generationId = generationId,
+                level = level,
+                stage = stage,
+                sourceFile = sourceFile,
+                lineNumber = lineNumber,
+                code = code,
+                message = message
+            )
         }
         rt.workerManager.onWorkerCrash = { extensionId, reason ->
             recordWorkerConsoleEvent(extensionId, "error", "Worker crashed: $reason", category = "RUNTIME")
@@ -406,14 +468,19 @@ class V8ServiceWorkerBackend(
                 generationId = request.workerGeneration,
                 success = false,
                 errorMessage = reason,
-                latencyMs = elapsedMs
+                latencyMs = elapsedMs,
+                explicitStage = "HOST_REQUEST_REGISTRY",
+                fallbackSourceFile = "ServiceWorkerRegistry.kt",
+                fallbackLineNumber = 238
             )
             resolveHostCall(
                 request.extensionId,
                 request.workerGeneration,
                 request.requestId,
                 "",
-                "${reason}: ${request.owner} (requestId=${request.requestId})"
+                "${reason}: ${request.owner} (requestId=${request.requestId})",
+                fallbackSourceFile = "ServiceWorkerRegistry.kt",
+                fallbackLineNumber = 238
             )
         }
         messageBus.registerListener(this)
@@ -435,37 +502,100 @@ class V8ServiceWorkerBackend(
             }
         }
         val extName = extensionRegistry?.getExtension(extensionId)?.name ?: extensionId
-        val sourceMatch = Regex("""([\w./:@-]+\.(?:js|mjs|cjs|kt|java|cpp)):(\d+)(?::(\d+))?""")
+        val apiMatch = Regex("""(?:API\s+|Error on\s+|api=)([A-Za-z][\w.]+)""")
             .find(message)
-        val apiMatch = Regex("""(?:API\s+|Error on\s+)([A-Za-z][\w.]+)""")
-            .find(message)
-        val sourceFile = sourceMatch?.groupValues?.getOrNull(1)
-        val lineNumber = sourceMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
-        val columnNumber = sourceMatch?.groupValues?.getOrNull(3)?.takeIf { it.isNotBlank() }?.toIntOrNull()
         val diagnosticName = apiMatch?.groupValues?.getOrNull(1)
             ?: if (normLevel == "ERROR") "javascript.exception" else "v8worker.$level"
+        val enriched = ExtensionErrorCatalog.enrich(
+            message = message,
+            apiName = diagnosticName
+        )
+        val sourceFile = enriched.sourceFile
+        val lineNumber = enriched.lineNumber
+        val columnNumber = enriched.columnNumber
         val detailText = buildString {
+            append("stage=").append(enriched.stage)
             if (sourceFile != null && lineNumber != null) {
-                append("source=").append(sourceFile).append(':').append(lineNumber)
+                append(" source=").append(sourceFile).append(':').append(lineNumber)
                 if (columnNumber != null) append(':').append(columnNumber)
-                append(' ')
             }
-            append(message)
+            append(' ').append(message)
         }
+        val isError = normLevel == "ERROR"
         ExtensionDebuggerEngine.instance.recordEvent(
             ExtensionDiagnosticEvent(
                 extensionId = extensionId,
                 extensionName = extName,
-                category = if (normLevel == "ERROR" && category == "SERVICE_WORKER") "EXCEPTION" else category,
+                category = if (isError && category == "SERVICE_WORKER") "EXCEPTION" else category,
                 apiOrEventName = diagnosticName,
                 context = "SERVICE_WORKER",
-                success = normLevel != "ERROR",
+                success = !isError,
                 level = normLevel,
-                errorMessage = if (normLevel == "ERROR") message else null,
+                errorMessage = if (isError) message else null,
                 details = detailText,
                 sourceFile = sourceFile,
                 lineNumber = lineNumber,
-                columnNumber = columnNumber
+                columnNumber = columnNumber,
+                stage = enriched.stage,
+                suggestedFix = if (isError || normLevel == "WARN") enriched.suggestedFix else null
+            )
+        )
+    }
+
+    private fun recordRuntimeDiagnostic(
+        extensionId: String,
+        generationId: Int,
+        level: String,
+        stage: String,
+        sourceFile: String,
+        lineNumber: Int,
+        code: String,
+        message: String,
+        throwable: Throwable? = null,
+        latencyMs: Long = 0L
+    ) {
+        val normLevel = level.uppercase().let {
+            when (it) {
+                "ERROR", "WARN", "INFO" -> it
+                else -> "ERROR"
+            }
+        }
+        val extName = extensionRegistry?.getExtension(extensionId)?.name ?: extensionId
+        val enriched = ExtensionErrorCatalog.enrich(
+            message = "$code: $message",
+            apiName = code,
+            explicitStage = stage,
+            fallbackSourceFile = sourceFile,
+            fallbackLineNumber = lineNumber.takeIf { it > 0 },
+            throwable = throwable
+        )
+        val reqMatch = Regex("""(?:req|requestId)=([A-Za-z0-9_-]+)""").find(message)
+        val category = when {
+            code.contains("IPC", ignoreCase = true) || stage.contains("IPC") -> "API"
+            code.contains("IDB", ignoreCase = true) -> "STORAGE"
+            code.contains("SLOW", ignoreCase = true) -> "PERFORMANCE"
+            normLevel == "ERROR" -> "SERVICE_WORKER"
+            else -> "PERFORMANCE"
+        }
+        val isError = normLevel == "ERROR"
+        ExtensionDebuggerEngine.instance.recordEvent(
+            ExtensionDiagnosticEvent(
+                extensionId = extensionId,
+                extensionName = extName,
+                context = "SERVICE_WORKER",
+                apiOrEventName = code,
+                category = category,
+                level = normLevel,
+                latencyMs = latencyMs.coerceAtLeast(0L),
+                success = !isError,
+                details = "generation=$generationId stage=${enriched.stage} source=${enriched.sourceFile ?: sourceFile}:${enriched.lineNumber ?: lineNumber} $message",
+                errorMessage = if (isError) message else null,
+                sourceFile = enriched.sourceFile,
+                lineNumber = enriched.lineNumber,
+                columnNumber = enriched.columnNumber,
+                requestId = reqMatch?.groupValues?.getOrNull(1),
+                stage = enriched.stage,
+                suggestedFix = enriched.suggestedFix
             )
         )
     }
@@ -477,16 +607,27 @@ class V8ServiceWorkerBackend(
         generationId: Int,
         success: Boolean,
         errorMessage: String? = null,
-        latencyMs: Long = 0L
+        latencyMs: Long = 0L,
+        explicitStage: String? = null,
+        fallbackSourceFile: String? = null,
+        fallbackLineNumber: Int? = null,
+        throwable: Throwable? = null
     ) {
         val error = errorMessage?.takeIf { it.isNotBlank() }
         val extName = extensionRegistry?.getExtension(extensionId)?.name ?: extensionId
-        val sourceMatch = error?.let {
-            Regex("""([\w./:@-]+\.(?:js|mjs|cjs|kt|java|cpp)):(\d+)(?::(\d+))?""").find(it)
-        }
-        val sourceFile = sourceMatch?.groupValues?.getOrNull(1)
-        val lineNumber = sourceMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
-        val columnNumber = sourceMatch?.groupValues?.getOrNull(3)?.takeIf { it.isNotBlank() }?.toIntOrNull()
+        val enriched = if (!success || error != null) {
+            ExtensionErrorCatalog.enrich(
+                message = error.orEmpty(),
+                apiName = apiName,
+                explicitStage = explicitStage,
+                fallbackSourceFile = fallbackSourceFile ?: "V8ServiceWorkerBackend.kt",
+                fallbackLineNumber = fallbackLineNumber,
+                throwable = throwable
+            )
+        } else null
+        val sourceFile = enriched?.sourceFile
+        val lineNumber = enriched?.lineNumber
+        val columnNumber = enriched?.columnNumber
         ExtensionDebuggerEngine.instance.recordEvent(
             ExtensionDiagnosticEvent(
                 extensionId = extensionId,
@@ -501,6 +642,7 @@ class V8ServiceWorkerBackend(
                 details = buildString {
                     append("requestId=").append(requestId)
                     append(" generation=").append(generationId)
+                    if (enriched != null) append(" stage=").append(enriched.stage)
                     if (sourceFile != null && lineNumber != null) {
                         append(" source=").append(sourceFile).append(':').append(lineNumber)
                         if (columnNumber != null) append(':').append(columnNumber)
@@ -511,7 +653,9 @@ class V8ServiceWorkerBackend(
                 sourceFile = sourceFile,
                 lineNumber = lineNumber,
                 columnNumber = columnNumber,
-                requestId = requestId
+                requestId = requestId,
+                stage = enriched?.stage,
+                suggestedFix = enriched?.suggestedFix
             )
         )
     }
@@ -822,6 +966,17 @@ class V8ServiceWorkerBackend(
             }
         } catch (t: Throwable) {
             Log.e(TAG, "V8_EVAL_EVENT_ERROR: evaluateEvent failed for $extensionId/$eventName", t)
+            recordRuntimeDiagnostic(
+                extensionId = extensionId,
+                generationId = generationId,
+                level = "ERROR",
+                stage = "V8_EVENT_DISPATCH",
+                sourceFile = "V8ServiceWorkerBackend.kt",
+                lineNumber = 824,
+                code = "V8_EVAL_EVENT_ERROR",
+                message = "evaluateEvent($eventName) failed: ${t.message ?: t.javaClass.simpleName}",
+                throwable = t
+            )
             callback?.invoke(false)
         }
     }
@@ -1192,7 +1347,16 @@ class V8ServiceWorkerBackend(
         }
     }
 
-    private fun resolveHostCall(extensionId: String, generationId: Int, requestId: String, resultJson: String, errorMsg: String) {
+    private fun resolveHostCall(
+        extensionId: String,
+        generationId: Int,
+        requestId: String,
+        resultJson: String,
+        errorMsg: String,
+        throwable: Throwable? = null,
+        fallbackSourceFile: String? = null,
+        fallbackLineNumber: Int? = null
+    ) {
         // Record every completed host request against the real API name, not the
         // generic v8worker.error label. This includes specialized adapters and
         // failures that happen before the general RuntimeBridge dispatcher.
@@ -1205,7 +1369,10 @@ class V8ServiceWorkerBackend(
                 generationId = generationId,
                 success = errorMsg.isBlank(),
                 errorMessage = errorMsg.takeIf { it.isNotBlank() },
-                latencyMs = System.currentTimeMillis() - pendingApiRequest.createdAt
+                latencyMs = System.currentTimeMillis() - pendingApiRequest.createdAt,
+                fallbackSourceFile = fallbackSourceFile,
+                fallbackLineNumber = fallbackLineNumber,
+                throwable = throwable
             )
         }
         if (errorMsg.isNotBlank()) pendingMessageBusResponses.remove(requestId)
@@ -1231,6 +1398,17 @@ class V8ServiceWorkerBackend(
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Deferred V8 host response failed for $extensionId/$requestId", t)
+            recordRuntimeDiagnostic(
+                extensionId = extensionId,
+                generationId = generationId,
+                level = "ERROR",
+                stage = "V8_BINDER_IPC",
+                sourceFile = "V8ServiceWorkerBackend.kt",
+                lineNumber = 1233,
+                code = "HOST_RESOLVE_IPC_FAILED",
+                message = "Deferred V8 host response failed req=$requestId: ${t.message ?: t.javaClass.simpleName}",
+                throwable = t
+            )
             serviceWorkerRegistry?.completeRequest(extensionId, requestId, false)
         }
     }
@@ -1255,7 +1433,17 @@ class V8ServiceWorkerBackend(
             } else {
                 "WORKER_GENERATION_MISMATCH_OR_NOT_REGISTERED"
             }
-            recordApiDiagnostic(extensionId, apiName, requestId, generationId, false, reason)
+            recordApiDiagnostic(
+                extensionId = extensionId,
+                apiName = apiName,
+                requestId = requestId,
+                generationId = generationId,
+                success = false,
+                errorMessage = reason,
+                explicitStage = "HOST_REQUEST_REGISTRY",
+                fallbackSourceFile = "V8ServiceWorkerBackend.kt",
+                fallbackLineNumber = 1258
+            )
             resolveHostCall(extensionId, generationId, requestId, "", reason)
             return
         }
@@ -1660,7 +1848,16 @@ class V8ServiceWorkerBackend(
                     val errText = if (canceled) "FETCH_ABORTED" else (t.message ?: "fetch failed")
                     Log.w(TAG, "FETCH_FAILED ext=$extensionId gen=$generationId req=$requestId canceled=$canceled queueMs=$queueMs execMs=$execMs error=$errText")
                     adapter?.notifyEvent("onErrorOccurred", requestContext, JSONObject().put("error", errText))
-                    resolveHostCall(extensionId, generationId, requestId, "", errText)
+                    resolveHostCall(
+                        extensionId,
+                        generationId,
+                        requestId,
+                        "",
+                        errText,
+                        throwable = t,
+                        fallbackSourceFile = "V8ServiceWorkerBackend.kt",
+                        fallbackLineNumber = 1661
+                    )
                 } finally {
                     if (call != null) {
                         activeFetchCalls.remove(requestId, call)
@@ -1972,7 +2169,19 @@ class V8ServiceWorkerBackend(
                     val execMs = System.currentTimeMillis() - startedAt
                     if (apiName.startsWith("indexeddb.") || apiName.startsWith("runtime.crypto.")) {
                         if (queueMs >= 200L || execMs >= 500L) {
-                            Log.w(TAG, "HOST_API_SLOW ext=$extensionId gen=$generationId api=$apiName req=$requestId bytes=$payloadBytes queueMs=$queueMs execMs=$execMs")
+                            val slowMsg = "HOST_API_SLOW ext=$extensionId gen=$generationId api=$apiName req=$requestId bytes=$payloadBytes queueMs=$queueMs execMs=$execMs"
+                            Log.w(TAG, slowMsg)
+                            recordRuntimeDiagnostic(
+                                extensionId = extensionId,
+                                generationId = generationId,
+                                level = "WARN",
+                                stage = "HOST_API_EXECUTION",
+                                sourceFile = "V8ServiceWorkerBackend.kt",
+                                lineNumber = 1975,
+                                code = "HOST_API_SLOW",
+                                message = slowMsg,
+                                latencyMs = execMs
+                            )
                         }
                     }
                     resolveHostCall(
@@ -1995,13 +2204,26 @@ class V8ServiceWorkerBackend(
                         generationId = generationId,
                         requestId = requestId,
                         resultJson = "",
-                        errorMsg = chromeError
+                        errorMsg = chromeError,
+                        throwable = e,
+                        fallbackSourceFile = "V8ServiceWorkerBackend.kt",
+                        fallbackLineNumber = 1992
                     )
                 }
             }
         } else {
             Log.e(TAG, "Host API call failed: Bridge not available for extensionId=$extensionId, api=$apiName")
-            recordApiDiagnostic(extensionId, apiName, requestId, generationId, false, "BRIDGE_UNAVAILABLE")
+            recordApiDiagnostic(
+                extensionId = extensionId,
+                apiName = apiName,
+                requestId = requestId,
+                generationId = generationId,
+                success = false,
+                errorMessage = "BRIDGE_UNAVAILABLE",
+                explicitStage = "HOST_BRIDGE_UNAVAILABLE",
+                fallbackSourceFile = "V8ServiceWorkerBackend.kt",
+                fallbackLineNumber = 2003
+            )
             resolveHostCall(
                 extensionId = extensionId,
                 generationId = generationId,

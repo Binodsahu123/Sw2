@@ -114,4 +114,78 @@ class V8IpcAndTimeoutRegressionTest {
             V8RuntimeBridge.setHostApiHandler(null)
         }
     }
+
+    @Test
+    fun bootstrapSerializesPayloadBeforeArmingTimeoutAndEmitsStageBreadcrumbs() {
+        val js = V8WorkerBootstrap.buildDefaultBootstrapScript("diag_test_ext")
+        assertTrue(js.contains("var ancestorSet = (typeof Set === 'function') ? new Set() : null;"))
+        assertTrue(js.contains("pending.serializeMs = Math.max(0, Date.now() - serStart);"))
+        assertTrue(js.contains("PAYLOAD_TOO_LARGE"))
+        assertTrue(js.contains("HOST_CALL_PREP_ERROR"))
+        assertTrue(js.contains("HOST_SERIALIZE_SLOW"))
+        val serIdx = js.indexOf("pending.payloadBytes = payloadStr.length;")
+        val timeoutIdx = js.indexOf("pending.timeoutId = global.setTimeout(")
+        assertTrue("payloadBytes must be assigned before setTimeout is armed", serIdx in 1 until timeoutIdx)
+    }
+
+    @Test
+    fun workerManagerEmitsStructuredRuntimeDiagnosticOnExecutionTimeout() {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = V8WorkerManager(
+            context = context,
+            config = V8RuntimeConfig(),
+            startupWatchdogTimeoutMs = 2_000L,
+            executionWatchdogTimeoutMs = 40L
+        )
+        val startupLatch = CountDownLatch(1)
+        val diagLatch = CountDownLatch(1)
+        var capturedStage = ""
+        var capturedFile = ""
+        var capturedCode = ""
+        var capturedLine = -1
+        val releaseEventLatch = CountDownLatch(1)
+        manager.onRuntimeDiagnostic = { _, _, level, stage, sourceFile, lineNumber, code, _ ->
+            if (level == "ERROR" && code == "V8_EXECUTION_TIMEOUT") {
+                capturedStage = stage
+                capturedFile = sourceFile
+                capturedCode = code
+                capturedLine = lineNumber
+                diagLatch.countDown()
+            }
+        }
+        manager.isBridgeAvailableFn = { true }
+        manager.createWorkerFn = { _, _, _, _, _, _, _, _ -> true }
+        manager.executeScriptFn = { _, _, _ -> true }
+        manager.dispatchEventFn = { _, _, _, _ ->
+            releaseEventLatch.await(2, TimeUnit.SECONDS)
+            false
+        }
+        manager.terminateWorkerFn = { _, _ ->
+            releaseEventLatch.countDown()
+            true
+        }
+        manager.stopWorkerFn = { _, _ -> true }
+        try {
+            manager.startWorker(
+                extensionId = "ext_diag",
+                scriptPath = "sw.js",
+                generationId = 1,
+                bootstrapScript = "",
+                scriptContent = "console.log('ok');",
+                onStartupResult = { ok, _ ->
+                    if (ok) startupLatch.countDown()
+                }
+            )
+            assertTrue("Worker should start cleanly", startupLatch.await(2, TimeUnit.SECONDS))
+            manager.evaluateEvent("ext_diag", 1, "runtime.onMessage", "{}")
+            assertTrue("Expected V8_EXECUTION_TIMEOUT runtime diagnostic", diagLatch.await(2, TimeUnit.SECONDS))
+            assertEquals("V8_EXECUTION_TIMEOUT", capturedCode)
+            assertEquals("V8WorkerManager.kt", capturedFile)
+            assertTrue(capturedLine > 0)
+            assertTrue(capturedStage.contains("V8_EXECUTION_WATCHDOG"))
+        } finally {
+            releaseEventLatch.countDown()
+            manager.stopWorker("ext_diag")
+        }
+    }
 }

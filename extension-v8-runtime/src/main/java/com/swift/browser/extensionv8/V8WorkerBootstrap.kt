@@ -183,16 +183,34 @@ object V8WorkerBootstrap {
                         global.RegExp = __PatchedRegExp;
                     }
 
-                    function __safeStringify(val) {
-                        var seen = [];
+                    function __safeStringify(val, preferNativeFast) {
+                        if (preferNativeFast) {
+                            try {
+                                return JSON.stringify(val);
+                            } catch (_) {}
+                        }
+                        var ancestors = [];
+                        var ancestorSet = (typeof Set === 'function') ? new Set() : null;
                         return JSON.stringify(val, function(k, v) {
                             if (typeof v === 'bigint') return v.toString();
                             if (v instanceof Error) {
-                                return { name: v.name, message: v.message, stack: v.stack };
+                                return {
+                                    name: String(v.name || 'Error'),
+                                    message: String(v.message || ''),
+                                    stack: String(v.stack || '')
+                                };
                             }
                             if (typeof v === 'object' && v !== null) {
-                                if (seen.indexOf(v) !== -1) return '[Circular]';
-                                seen.push(v);
+                                var holder = this;
+                                while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== holder) {
+                                    var popped = ancestors.pop();
+                                    if (ancestorSet) ancestorSet.delete(popped);
+                                }
+                                if (ancestorSet ? ancestorSet.has(v) : (ancestors.indexOf(v) !== -1)) {
+                                    return '[Circular]';
+                                }
+                                ancestors.push(v);
+                                if (ancestorSet) ancestorSet.add(v);
                             }
                             return v;
                         });
@@ -400,36 +418,94 @@ object V8WorkerBootstrap {
                         var pending;
 
                         if (typeof callback === 'function') {
-                            pending = { callback: callback, isPromise: false, apiName: apiName, payloadBytes: -1, timeoutId: null };
+                            pending = {
+                                callback: callback,
+                                isPromise: false,
+                                apiName: apiName,
+                                payloadBytes: -1,
+                                serializeMs: 0,
+                                stage: 'init',
+                                timeoutId: null
+                            };
                         } else {
                             isPromise = true;
                             var p = new Promise(function(resolve, reject) {
                                 resolveFn = resolve;
                                 rejectFn = reject;
                             });
-                            pending = { resolve: resolveFn, reject: rejectFn, isPromise: true, apiName: apiName, payloadBytes: -1, timeoutId: null };
+                            pending = {
+                                resolve: resolveFn,
+                                reject: rejectFn,
+                                isPromise: true,
+                                apiName: apiName,
+                                payloadBytes: -1,
+                                serializeMs: 0,
+                                stage: 'init',
+                                timeoutId: null
+                            };
                         }
                         __pendingCalls[reqId] = pending;
 
-                        // Resolve every host call, even if a platform adapter or Binder
-                        // callback disappears. This is deliberately shorter than the host
-                        // request-registry timeout so the extension receives a useful error.
-                        pending.timeoutId = global.setTimeout(function() {
-                            var detail = 'EXTENSION_API_REQUEST_TIMEOUT: ' + apiName + ' (requestId=' + reqId + ' bytes=' + pending.payloadBytes + ')';
-                            __completeHostCallError(reqId, detail);
-                            console.error('Extension API request timed out: ' + apiName + ' requestId=' + reqId + ' bytes=' + pending.payloadBytes);
-                        }, 35000);
-
                         try {
+                            var serStart = Date.now();
+                            pending.stage = 'serialize_args';
                             var normalizedArgs = __serializeHostArgs(apiName, argsArray);
-                            var payloadStr = __safeStringify({ args: normalizedArgs });
+                            pending.stage = 'json_stringify';
+                            var preferFastJson = (typeof apiName === 'string') &&
+                                (apiName.indexOf('indexeddb.') === 0 || apiName.indexOf('runtime.crypto.') === 0);
+                            var payloadStr = __safeStringify({ args: normalizedArgs }, preferFastJson);
+                            if (typeof payloadStr !== 'string') {
+                                payloadStr = '{"args":[]}';
+                            }
+                            pending.serializeMs = Math.max(0, Date.now() - serStart);
                             pending.payloadBytes = payloadStr.length;
+                            pending.stage = 'size_guard';
+                            if (pending.payloadBytes > 16 * 1024 * 1024) {
+                                throw new Error(
+                                    'PAYLOAD_TOO_LARGE: ' + apiName + ' (requestId=' + reqId +
+                                    ' bytes=' + pending.payloadBytes + ' maxBytes=16777216)'
+                                );
+                            }
+                            if (pending.serializeMs >= 500) {
+                                try {
+                                    console.warn(
+                                        '[HOST_SERIALIZE_SLOW] api=' + apiName + ' requestId=' + reqId +
+                                        ' bytes=' + pending.payloadBytes + ' serMs=' + pending.serializeMs
+                                    );
+                                } catch (_) {}
+                            }
                             if (typeof global.__orionNativeHostBridge !== 'function') {
                                 throw new Error('NATIVE_HOST_BRIDGE_UNAVAILABLE');
                             }
+                            pending.stage = 'timeout_arm';
+                            // Arm the 35s host-wait watchdog AFTER synchronous serialization finishes so
+                            // payloadBytes is never -1 and synchronous JS/Watchdog aborts never leave an
+                            // orphaned 35s timer pointing to an unsubmitted host call.
+                            pending.timeoutId = global.setTimeout(function() {
+                                var detail = 'EXTENSION_API_REQUEST_TIMEOUT: ' + apiName +
+                                    ' (requestId=' + reqId + ' bytes=' + pending.payloadBytes +
+                                    ' serMs=' + pending.serializeMs + ' stage=' + pending.stage + ')';
+                                __completeHostCallError(reqId, detail);
+                                console.error(
+                                    'Extension API request timed out: ' + apiName +
+                                    ' requestId=' + reqId + ' bytes=' + pending.payloadBytes +
+                                    ' serMs=' + pending.serializeMs + ' stage=' + pending.stage
+                                );
+                            }, 35000);
+                            pending.stage = 'native_bridge';
                             global.__orionNativeHostBridge(apiName, reqId, payloadStr);
+                            pending.stage = 'host_ipc';
                         } catch (e) {
-                            __completeHostCallError(reqId, e && (e.message || e.stack) ? (e.message || e.stack) : String(e));
+                            var errText = e && (e.message || e.stack) ? (e.message || e.stack) : String(e);
+                            var stageAtFail = pending.stage || 'unknown';
+                            try {
+                                console.error(
+                                    '[HOST_CALL_PREP_ERROR] api=' + apiName + ' stage=' + stageAtFail +
+                                    ' requestId=' + reqId + ' bytes=' + pending.payloadBytes +
+                                    ' error=' + errText
+                                );
+                            } catch (_) {}
+                            __completeHostCallError(reqId, errText);
                         }
 
                         if (isPromise) {

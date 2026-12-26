@@ -1501,11 +1501,15 @@ class RuntimeBridge(
             else -> "API"
         }
         val fullDiagnosticText = listOfNotNull(errorMsg, stackDetails).joinToString("\n")
-        val sourceMatch = Regex("""([\w./:@-]+\.(?:js|mjs|cjs|kt|java|cpp)):(\d+)(?::(\d+))?""")
-            .find(fullDiagnosticText)
-        val sourceFile = sourceMatch?.groupValues?.getOrNull(1)
-        val lineNumber = sourceMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
-        val columnNumber = sourceMatch?.groupValues?.getOrNull(3)?.takeIf { it.isNotBlank() }?.toIntOrNull()
+        val enriched = ExtensionErrorCatalog.enrich(
+            message = fullDiagnosticText,
+            apiName = pending.apiName,
+            fallbackSourceFile = "RuntimeBridge.kt",
+            fallbackLineNumber = 1493
+        )
+        val sourceFile = enriched.sourceFile
+        val lineNumber = enriched.lineNumber
+        val columnNumber = enriched.columnNumber
         ExtensionDebuggerEngine.instance.recordEvent(
             ExtensionDiagnosticEvent(
                 extensionId = pending.extensionId,
@@ -1521,6 +1525,7 @@ class RuntimeBridge(
                 success = false,
                 details = buildString {
                     append("requestId=").append(callbackId)
+                    append(" stage=").append(enriched.stage)
                     if (sourceFile != null && lineNumber != null) {
                         append(" source=").append(sourceFile).append(':').append(lineNumber)
                         if (columnNumber != null) append(':').append(columnNumber)
@@ -1532,7 +1537,9 @@ class RuntimeBridge(
                 sourceFile = sourceFile,
                 lineNumber = lineNumber,
                 columnNumber = columnNumber,
-                requestId = callbackId
+                requestId = callbackId,
+                stage = enriched.stage,
+                suggestedFix = enriched.suggestedFix
             )
         )
         mainHandler.post {

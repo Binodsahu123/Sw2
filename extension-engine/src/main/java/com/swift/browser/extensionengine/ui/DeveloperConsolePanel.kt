@@ -260,6 +260,8 @@ fun DeveloperConsolePanel(
                                                 put("lineNumber", ev.lineNumber)
                                                 put("columnNumber", ev.columnNumber)
                                                 put("requestId", ev.requestId)
+                                                put("stage", ev.stage)
+                                                put("suggestedFix", ev.suggestedFix)
                                                 put("tabId", ev.tabId)
                                                 put("frameId", ev.frameId)
                                                 put("documentId", ev.documentId)
@@ -330,6 +332,8 @@ fun DeveloperConsolePanel(
                                         put("lineNumber", ev.lineNumber)
                                         put("columnNumber", ev.columnNumber)
                                         put("requestId", ev.requestId)
+                                        put("stage", ev.stage)
+                                        put("suggestedFix", ev.suggestedFix)
                                         put("context", ev.context)
                                         put("tabId", ev.tabId)
                                         put("frameId", ev.frameId)
@@ -634,6 +638,23 @@ private fun LiveConsoleTab(
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (ev.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                             )
+                            if (ev.sourceFile != null && ev.lineNumber != null) {
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = "Source: ${ev.sourceFile}:${ev.lineNumber}${ev.columnNumber?.let { ":$it" } ?: ""}${ev.stage?.let { " | Stage: $it" } ?: ""}",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            } else if (!ev.stage.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = "Stage: ${ev.stage}",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             if (ev.details.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
@@ -651,6 +672,14 @@ private fun LiveConsoleTab(
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            if (!ev.suggestedFix.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Fix: ${ev.suggestedFix}",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.tertiary
                                 )
                             }
                         }
@@ -961,7 +990,7 @@ private fun ApiCallsTab(
                             Text("Ext: ${ev.extensionName} | Scope: ${ev.context}", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                             if (ev.sourceFile != null && ev.lineNumber != null) {
                                 Text(
-                                    "${ev.sourceFile}:${ev.lineNumber}${ev.columnNumber?.let { ":$it" } ?: ""}",
+                                    "${ev.sourceFile}:${ev.lineNumber}${ev.columnNumber?.let { ":$it" } ?: ""}${ev.stage?.let { " [$it]" } ?: ""}",
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.error
@@ -969,6 +998,13 @@ private fun ApiCallsTab(
                             }
                             ev.requestId?.let { requestId ->
                                 Text("Request: $requestId", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                            }
+                            if (!ev.suggestedFix.isNullOrBlank() && (!ev.success || ev.level == "ERROR" || ev.level == "WARN")) {
+                                Text(
+                                    "Fix: ${ev.suggestedFix}",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
                             }
                         }
                         Spacer(modifier = Modifier.width(8.dp))

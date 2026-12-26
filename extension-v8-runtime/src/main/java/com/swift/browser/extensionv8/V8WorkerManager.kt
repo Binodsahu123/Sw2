@@ -63,6 +63,7 @@ class V8WorkerManager(
     var onHostApiCall: ((String, Int, String, String, String) -> Unit)? = null
     var onWorkerCrash: ((String, String) -> Unit)? = null
     var onConsoleLog: ((String, Int, String, String) -> Unit)? = null
+    var onRuntimeDiagnostic: ((String, Int, String, String, String, Int, String, String) -> Unit)? = null
 
     init {
         V8RuntimeBridge.setHostApiHandler(object : V8RuntimeBridge.HostApiHandler {
@@ -169,6 +170,16 @@ class V8WorkerManager(
                         "V8_EXECUTION_TIMEOUT: Terminating runaway execution ($operationName) for $extensionId (gen=$generationId)"
                     )
                     terminateWorker(extensionId, generationId)
+                    onRuntimeDiagnostic?.invoke(
+                        extensionId,
+                        generationId,
+                        "ERROR",
+                        "V8_EXECUTION_WATCHDOG:$operationName",
+                        "V8WorkerManager.kt",
+                        172,
+                        "V8_EXECUTION_TIMEOUT",
+                        "V8_EXECUTION_TIMEOUT: Terminating runaway execution ($operationName) after ${executionWatchdogTimeoutMs}ms"
+                    )
                     onWorkerCrash?.invoke(extensionId, "V8_EXECUTION_TIMEOUT")
                 }
             }, executionWatchdogTimeoutMs, TimeUnit.MILLISECONDS)
@@ -240,6 +251,16 @@ class V8WorkerManager(
                     cancelExtensionTimerHandles(extensionId)
                     if (startCompleted.compareAndSet(false, true)) {
                         V8RuntimeDiagnostics.recordError(extensionId, "V8_STARTUP_TIMEOUT")
+                        onRuntimeDiagnostic?.invoke(
+                            extensionId,
+                            generationId,
+                            "ERROR",
+                            "V8_WORKER_STARTUP",
+                            "V8WorkerManager.kt",
+                            242,
+                            "V8_STARTUP_TIMEOUT",
+                            "V8_STARTUP_TIMEOUT: Worker startup exceeded ${startupWatchdogTimeoutMs}ms"
+                        )
                         completeStart(extensionId, generationId, false, "V8_STARTUP_TIMEOUT")
                     }
                 }
@@ -388,6 +409,16 @@ class V8WorkerManager(
                 callback?.invoke(ok)
             } catch (t: Throwable) {
                 Log.e(TAG, "Unexpected native/JNI error dispatching '$eventName' to $extensionId", t)
+                onRuntimeDiagnostic?.invoke(
+                    extensionId,
+                    generationId,
+                    "ERROR",
+                    "V8_EVENT_DISPATCH",
+                    "V8WorkerManager.kt",
+                    391,
+                    "V8_JNI_EVENT_ERROR",
+                    "V8_JNI_EVENT_ERROR: ${t.message ?: t.javaClass.simpleName} (event=$eventName)"
+                )
                 onWorkerCrash?.invoke(extensionId, t.message ?: "Native V8 event error")
                 callback?.invoke(false)
             }

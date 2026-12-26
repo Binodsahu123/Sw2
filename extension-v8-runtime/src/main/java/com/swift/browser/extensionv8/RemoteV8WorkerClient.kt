@@ -125,6 +125,22 @@ class RemoteV8WorkerClient(
     var onHostApiCall: ((String, Int, String, String, String) -> Unit)? = null
     var onWorkerCrash: ((String, String) -> Unit)? = null
     var onConsoleLog: ((String, Int, String, String) -> Unit)? = null
+    var onRuntimeDiagnostic: ((String, Int, String, String, String, Int, String, String) -> Unit)? = null
+
+    private fun emitDiagnostic(
+        extensionId: String,
+        generationId: Int,
+        level: String,
+        stage: String,
+        sourceFile: String,
+        lineNumber: Int,
+        code: String,
+        message: String
+    ) {
+        runCatching {
+            onRuntimeDiagnostic?.invoke(extensionId, generationId, level, stage, sourceFile, lineNumber, code, message)
+        }
+    }
 
     private val hostCallback = object : IV8WorkerHostCallback.Stub() {
         override fun onWorkerStartupResult(
@@ -170,6 +186,7 @@ class RemoteV8WorkerClient(
             val handler = onHostApiCall
             if (handler == null) {
                 Log.e(TAG, "HOST_API_HANDLER_UNAVAILABLE: extension=$extensionId api=$apiName request=$requestId")
+                emitDiagnostic(extensionId, generationId, "ERROR", "V8_BINDER_IPC", "RemoteV8WorkerClient.kt", 172, "HOST_API_HANDLER_UNAVAILABLE", "HOST_API_HANDLER_UNAVAILABLE: $apiName req=$requestId")
                 ipcExecutor.execute {
                     resolveHostCall(extensionId, generationId, requestId, "", "HOST_API_HANDLER_UNAVAILABLE: $apiName")
                 }
@@ -181,6 +198,7 @@ class RemoteV8WorkerClient(
             }.onFailure { err ->
                 val reason = "HOST_API_DISPATCH_FAILED: $apiName: ${err.message ?: err.javaClass.simpleName}"
                 Log.e(TAG, "HOST_API_DISPATCH_FAILED: extension=$extensionId api=$apiName request=$requestId", err)
+                emitDiagnostic(extensionId, generationId, "ERROR", "V8_BINDER_IPC", "RemoteV8WorkerClient.kt", 183, "HOST_API_DISPATCH_FAILED", reason)
                 ipcExecutor.execute {
                     resolveHostCall(extensionId, generationId, requestId, "", reason)
                 }
@@ -188,7 +206,12 @@ class RemoteV8WorkerClient(
             val dispatchMs = (System.nanoTime() - dispatchStartNs) / 1_000_000L
             if (mode != "inline" || decodeMs >= 100L || dispatchMs >= 150L) {
                 val msg = "HOST_REQ_RECV ext=$extensionId gen=$generationId api=$apiName req=$requestId chars=${payload.length} mode=$mode decodeMs=$decodeMs dispatchMs=$dispatchMs"
-                if (decodeMs >= 100L || dispatchMs >= 150L) Log.w(TAG, msg) else Log.d(TAG, msg)
+                if (decodeMs >= 100L || dispatchMs >= 150L) {
+                    Log.w(TAG, msg)
+                    emitDiagnostic(extensionId, generationId, "WARN", "V8_BINDER_IPC", "RemoteV8WorkerClient.kt", 191, "HOST_REQ_RECV_SLOW", msg)
+                } else {
+                    Log.d(TAG, msg)
+                }
             }
         }
 
@@ -206,6 +229,7 @@ class RemoteV8WorkerClient(
             } catch (err: Throwable) {
                 val reason = "HOST_API_PAYLOAD_DECODE_FAILED: api=$apiName request=$requestId: ${err.message ?: err.javaClass.simpleName}"
                 Log.e(TAG, "HOST_API_PAYLOAD_DECODE_FAILED: extension=$extensionId generation=$generationId api=$apiName request=$requestId", err)
+                emitDiagnostic(extensionId, generationId, "ERROR", "V8_BINDER_IPC", "RemoteV8WorkerClient.kt", 208, "HOST_API_PAYLOAD_DECODE_FAILED", reason)
                 ipcExecutor.execute {
                     resolveHostCall(extensionId, generationId, requestId, "", reason)
                 }
@@ -236,6 +260,7 @@ class RemoteV8WorkerClient(
             } catch (err: Throwable) {
                 val reason = "HOST_API_BUNDLE_DECODE_FAILED: api=$apiName request=$requestId: ${err.message ?: err.javaClass.simpleName}"
                 Log.e(TAG, "HOST_API_BUNDLE_DECODE_FAILED: extension=$extensionId generation=$generationId api=$apiName request=$requestId", err)
+                emitDiagnostic(extensionId, generationId, "ERROR", "V8_BINDER_IPC", "RemoteV8WorkerClient.kt", 238, "HOST_API_BUNDLE_DECODE_FAILED", reason)
                 ipcExecutor.execute {
                     resolveHostCall(extensionId, generationId, requestId, "", reason)
                 }
@@ -262,6 +287,16 @@ class RemoteV8WorkerClient(
         ) {
             if (!delivered) {
                 Log.w(TAG, "HOST_CALL_ACK_FAILED ext=$extensionId gen=$generationId req=$requestId reason=${reason.orEmpty()}")
+                emitDiagnostic(
+                    extensionId,
+                    generationId,
+                    "WARN",
+                    "V8_BINDER_IPC",
+                    "RemoteV8WorkerClient.kt",
+                    264,
+                    "HOST_CALL_ACK_FAILED",
+                    "HOST_CALL_ACK_FAILED req=$requestId reason=${reason.orEmpty()}"
+                )
             }
             pendingHostResolveCallbacks.remove(requestId)?.let { cb ->
                 runCatching { cb(delivered) }
@@ -278,6 +313,28 @@ class RemoteV8WorkerClient(
             runCatching {
                 onConsoleLog?.invoke(extensionId, generationId, level ?: "log", message.orEmpty())
             }
+        }
+
+        override fun onRuntimeDiagnostic(
+            extensionId: String,
+            generationId: Int,
+            level: String?,
+            stage: String?,
+            sourceFile: String?,
+            lineNumber: Int,
+            code: String?,
+            message: String?
+        ) {
+            emitDiagnostic(
+                extensionId = extensionId,
+                generationId = generationId,
+                level = level ?: "ERROR",
+                stage = stage ?: "V8_RUNTIME",
+                sourceFile = sourceFile ?: "V8WorkerProcessService.kt",
+                lineNumber = lineNumber,
+                code = code ?: "V8_DIAGNOSTIC",
+                message = message.orEmpty()
+            )
         }
     }
 
@@ -355,6 +412,16 @@ class RemoteV8WorkerClient(
                 val quarantined = crashCircuitBreaker.recordCrash(extId)
                 if (quarantined) {
                     Log.w(TAG, "Extension $extId quarantined in V8 circuit breaker after repeated :v8worker deaths")
+                    emitDiagnostic(
+                        extId,
+                        0,
+                        "ERROR",
+                        "V8_WORKER_LIFECYCLE",
+                        "RemoteV8WorkerClient.kt",
+                        357,
+                        "V8_CIRCUIT_BREAKER_QUARANTINED",
+                        "Extension $extId quarantined after repeated :v8worker crashes ($reason)"
+                    )
                 }
             }
         }
@@ -398,6 +465,16 @@ class RemoteV8WorkerClient(
                     appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
                 } catch (t: Throwable) {
                     Log.e(TAG, "bindService(:v8worker) threw", t)
+                    emitDiagnostic(
+                        "V8_WORKER_PROCESS",
+                        0,
+                        "ERROR",
+                        "V8_WORKER_LIFECYCLE",
+                        "RemoteV8WorkerClient.kt",
+                        400,
+                        "REMOTE_V8_BIND_FAILED",
+                        "bindService(:v8worker) failed: ${t.message ?: t.javaClass.simpleName}"
+                    )
                     false
                 }
                 if (!bindStarted) {

@@ -1436,6 +1436,40 @@ class ExtensionEngineImpl(
             reason.contains("EXTENSION_V8_QUARANTINED", ignoreCase = true)
     }
 
+    private fun recordLifecycleFailureEvent(
+        extensionId: String,
+        lineNumber: Int,
+        code: String,
+        message: String
+    ) {
+        val extName = registry.getExtension(extensionId)?.name ?: extensionId
+        val enriched = ExtensionErrorCatalog.enrich(
+            message = message,
+            apiName = code,
+            explicitStage = "V8_WORKER_LIFECYCLE",
+            fallbackSourceFile = "ExtensionEngineImpl.kt",
+            fallbackLineNumber = lineNumber
+        )
+        ExtensionDebuggerEngine.instance.recordEvent(
+            ExtensionDiagnosticEvent(
+                extensionId = extensionId,
+                extensionName = extName,
+                context = "SERVICE_WORKER",
+                apiOrEventName = code,
+                category = "SERVICE_WORKER",
+                level = "ERROR",
+                success = false,
+                details = "stage=${enriched.stage} source=${enriched.sourceFile}:${enriched.lineNumber} $message",
+                errorMessage = message,
+                sourceFile = enriched.sourceFile,
+                lineNumber = enriched.lineNumber,
+                columnNumber = enriched.columnNumber,
+                stage = enriched.stage,
+                suggestedFix = enriched.suggestedFix
+            )
+        )
+    }
+
     private fun handleTerminalStartupFailure(extensionId: String, reason: String) {
         ExtensionInstallPolicy.clearStartupAttempt(context, extensionId)
         val isNativeDeath = isNativeV8ProcessCrashReason(reason)
@@ -1448,11 +1482,11 @@ class ExtensionEngineImpl(
                 "ExtensionEngine",
                 "MV3 worker startup failed for $extensionId ($reason); keeping extension enabled (Kiwi/Chromium parity)"
             )
-            ExtensionDebuggerEngine.instance.logError(
-                extensionId,
-                "Service Worker",
-                DebugErrorType.RUNTIME,
-                "Service Worker startup did not complete ($reason). Static DNR & content scripts remain active."
+            recordLifecycleFailureEvent(
+                extensionId = extensionId,
+                lineNumber = 1451,
+                code = "worker.startupNonFatalFailure",
+                message = "Service Worker startup did not complete ($reason). Static DNR & content scripts remain active."
             )
             return
         }
@@ -1460,11 +1494,11 @@ class ExtensionEngineImpl(
         val persistedCrashCount = ExtensionInstallPolicy.recordWorkerCrash(context, extensionId)
         val shouldQuarantine = persistedCrashCount >= ExtensionInstallPolicy.BOOT_QUARANTINE_MIN_CRASH_COUNT ||
             reason.contains("EXTENSION_V8_QUARANTINED", ignoreCase = true)
-        ExtensionDebuggerEngine.instance.logError(
-            extensionId,
-            "Service Worker",
-            DebugErrorType.RUNTIME,
-            "Isolated :v8worker native crash during startup (count=$persistedCrashCount, quarantine=$shouldQuarantine): $reason"
+        recordLifecycleFailureEvent(
+            extensionId = extensionId,
+            lineNumber = 1463,
+            code = "worker.startupNativeCrash",
+            message = "Isolated :v8worker native crash during startup (count=$persistedCrashCount, quarantine=$shouldQuarantine): $reason"
         )
         if (shouldQuarantine) {
             quarantineFailedMv3Extension(extensionId, reason, isStartupFailure = true)
@@ -1490,11 +1524,11 @@ class ExtensionEngineImpl(
         val isNativeProcessDeath = isNativeV8ProcessCrashReason(reason)
         if (!isNativeProcessDeath) {
             ExtensionInstallPolicy.clearStartupAttempt(context, extensionId)
-            ExtensionDebuggerEngine.instance.logError(
-                extensionId,
-                "Service Worker",
-                DebugErrorType.RUNTIME,
-                "Worker non-fatal failure (kept enabled, attempt=${worker.crashCount}): $reason"
+            recordLifecycleFailureEvent(
+                extensionId = extensionId,
+                lineNumber = 1493,
+                code = "worker.nonFatalFailure",
+                message = "Worker non-fatal failure (kept enabled, attempt=${worker.crashCount}): $reason"
             )
             return
         }
@@ -1503,11 +1537,11 @@ class ExtensionEngineImpl(
         val shouldAutoQuarantine = persistedCrashCount >= ExtensionInstallPolicy.BOOT_QUARANTINE_MIN_CRASH_COUNT ||
             reason.contains("EXTENSION_V8_QUARANTINED", ignoreCase = true)
 
-        ExtensionDebuggerEngine.instance.logError(
-            extensionId,
-            "Service Worker",
-            DebugErrorType.RUNTIME,
-            "Isolated :v8worker native failure (attempt=${worker.crashCount}, persisted=$persistedCrashCount, quarantine=$shouldAutoQuarantine): $reason"
+        recordLifecycleFailureEvent(
+            extensionId = extensionId,
+            lineNumber = 1506,
+            code = "worker.nativeCrash",
+            message = "Isolated :v8worker native failure (attempt=${worker.crashCount}, persisted=$persistedCrashCount, quarantine=$shouldAutoQuarantine): $reason"
         )
 
         if (shouldAutoQuarantine) {
@@ -1571,11 +1605,11 @@ class ExtensionEngineImpl(
         } else {
             "Extension quarantined after repeated worker failures: $reason"
         }
-        ExtensionDebuggerEngine.instance.logError(
-            extensionId,
-            "Service Worker",
-            DebugErrorType.RUNTIME,
-            crashReason
+        recordLifecycleFailureEvent(
+            extensionId = extensionId,
+            lineNumber = 1574,
+            code = "worker.autoQuarantine",
+            message = crashReason
         )
         ExtensionInstallPolicy.clearStartupAttempt(context, extensionId)
         if (quarantinedExtensions.add(extensionId)) {

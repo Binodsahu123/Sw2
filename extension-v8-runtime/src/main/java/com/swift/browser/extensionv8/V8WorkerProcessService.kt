@@ -98,18 +98,62 @@ class V8WorkerProcessService : Service() {
                             }
                             val ipcMs = (System.nanoTime() - txStartNs) / 1_000_000L
                             val msg = "HOST_REQ_IPC ext=$extensionId gen=$generationId api=$apiName req=$requestId chars=${enc.payloadChars} mode=${enc.mode} encodeMs=${enc.encodeMs} ipcMs=$ipcMs"
-                            if (enc.encodeMs >= 100L || ipcMs >= 250L) Log.w(TAG, msg) else Log.d(TAG, msg)
+                            if (enc.encodeMs >= 100L || ipcMs >= 250L) {
+                                Log.w(TAG, msg)
+                                runCatching {
+                                    hostCallback?.onRuntimeDiagnostic(
+                                        extensionId,
+                                        generationId,
+                                        "WARN",
+                                        "V8_BINDER_IPC",
+                                        "V8WorkerProcessService.kt",
+                                        101,
+                                        "HOST_REQ_IPC_SLOW",
+                                        msg
+                                    )
+                                }
+                            } else {
+                                Log.d(TAG, msg)
+                            }
                         } else {
                             cb.onHostApiCall(extensionId, generationId, apiName, requestId, payloadJson, false)
                             val ipcMs = (System.nanoTime() - ipcStartNs) / 1_000_000L
                             if (ipcMs >= 150L || apiName.startsWith("indexeddb.") || apiName == "runtime.fetch") {
                                 val msg = "HOST_REQ_IPC ext=$extensionId gen=$generationId api=$apiName req=$requestId chars=${payloadJson.length} mode=inline ipcMs=$ipcMs"
-                                if (ipcMs >= 250L) Log.w(TAG, msg) else Log.d(TAG, msg)
+                                if (ipcMs >= 250L) {
+                                    Log.w(TAG, msg)
+                                    runCatching {
+                                        hostCallback?.onRuntimeDiagnostic(
+                                            extensionId,
+                                            generationId,
+                                            "WARN",
+                                            "V8_BINDER_IPC",
+                                            "V8WorkerProcessService.kt",
+                                            107,
+                                            "HOST_REQ_IPC_SLOW",
+                                            msg
+                                        )
+                                    }
+                                } else {
+                                    Log.d(TAG, msg)
+                                }
                             }
                         }
                     }.onFailure { err ->
                         val reason = "HOST_API_FORWARD_FAILED: $apiName: ${err.message ?: err.javaClass.simpleName}"
                         Log.e(TAG, "HOST_API_FORWARD_FAILED: extension=$extensionId api=$apiName request=$requestId", err)
+                        runCatching {
+                            hostCallback?.onRuntimeDiagnostic(
+                                extensionId,
+                                generationId,
+                                "ERROR",
+                                "V8_BINDER_IPC",
+                                "V8WorkerProcessService.kt",
+                                112,
+                                "HOST_API_FORWARD_FAILED",
+                                reason
+                            )
+                        }
                         manager.resolveHostCall(extensionId, generationId, requestId, "", reason)
                     }
                 }
@@ -125,6 +169,11 @@ class V8WorkerProcessService : Service() {
             manager.onConsoleLog = { extensionId, generationId, level, message ->
                 runCatching {
                     hostCallback?.onConsoleLog(extensionId, generationId, level, message)
+                }
+            }
+            manager.onRuntimeDiagnostic = { extensionId, generationId, level, stage, sourceFile, lineNumber, code, message ->
+                runCatching {
+                    hostCallback?.onRuntimeDiagnostic(extensionId, generationId, level, stage, sourceFile, lineNumber, code, message)
                 }
             }
         }

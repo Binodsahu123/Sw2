@@ -107,11 +107,57 @@ class WebViewIndexedDbProxy private constructor(
         }
     }
 
+    private fun recordProxyDiagnostic(
+        level: String,
+        code: String,
+        message: String,
+        sourceFile: String,
+        lineNumber: Int,
+        throwable: Throwable? = null,
+        extensionId: String = "WEBVIEW_IDB_PROXY"
+    ) {
+        val enriched = ExtensionErrorCatalog.enrich(
+            message = message,
+            apiName = "indexeddb.proxy",
+            explicitStage = "WEBVIEW_IDB_PROXY",
+            fallbackSourceFile = sourceFile,
+            fallbackLineNumber = lineNumber,
+            throwable = throwable
+        )
+        ExtensionDebuggerEngine.instance.recordEvent(
+            ExtensionDiagnosticEvent(
+                extensionId = extensionId,
+                extensionName = if (extensionId == "WEBVIEW_IDB_PROXY") "WebView IndexedDB/Crypto Proxy" else extensionId,
+                context = "SERVICE_WORKER",
+                apiOrEventName = code,
+                category = "STORAGE",
+                level = level,
+                success = level != "ERROR",
+                details = "stage=${enriched.stage} source=${enriched.sourceFile}:${enriched.lineNumber} $message",
+                errorMessage = if (level == "ERROR") message else null,
+                sourceFile = enriched.sourceFile,
+                lineNumber = enriched.lineNumber,
+                columnNumber = enriched.columnNumber,
+                stage = enriched.stage,
+                suggestedFix = enriched.suggestedFix
+            )
+        )
+    }
+
     suspend fun deleteAllForExtension(extId: String) {
         runCatching {
             dispatchAsync(extId, "deleteAllForExtension", JSONObject())
         }.onFailure {
             Log.w(TAG, "Failed to delete WebView IndexedDB databases for $extId", it)
+            recordProxyDiagnostic(
+                level = "WARN",
+                code = "WEBVIEW_IDB_DELETE_FAILED",
+                message = "Failed to delete WebView IndexedDB databases for $extId: ${it.message ?: it.javaClass.simpleName}",
+                sourceFile = "WebViewIndexedDbProxy.kt",
+                lineNumber = 114,
+                throwable = it,
+                extensionId = extId
+            )
         }
     }
 
@@ -153,7 +199,15 @@ class WebViewIndexedDbProxy private constructor(
             wv.webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
                     if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                        Log.w(TAG, "IDBProxy JS error: ${consoleMessage.message()}")
+                        val msg = consoleMessage.message().orEmpty()
+                        Log.w(TAG, "IDBProxy JS error: $msg")
+                        recordProxyDiagnostic(
+                            level = "ERROR",
+                            code = "WEBVIEW_IDB_JS_ERROR",
+                            message = "IDBProxy JS error: $msg",
+                            sourceFile = consoleMessage.sourceId()?.takeIf { it.isNotBlank() } ?: "WebViewIndexedDbProxy.kt",
+                            lineNumber = consoleMessage.lineNumber().takeIf { it > 0 } ?: 156
+                        )
                     }
                     return true
                 }
@@ -177,6 +231,13 @@ class WebViewIndexedDbProxy private constructor(
 
                 override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                     Log.e(TAG, "IDBProxy WebView renderer exited (didCrash=${detail?.didCrash()}); resetting proxy state")
+                    recordProxyDiagnostic(
+                        level = "ERROR",
+                        code = "WEBVIEW_IDB_RENDERER_GONE",
+                        message = "WEBVIEW_IDB_RENDERER_GONE: IDBProxy WebView renderer exited (didCrash=${detail?.didCrash()})",
+                        sourceFile = "WebViewIndexedDbProxy.kt",
+                        lineNumber = 179
+                    )
                     resetDeadWebView()
                     return true
                 }
@@ -197,6 +258,14 @@ class WebViewIndexedDbProxy private constructor(
             wv.loadUrl(PROXY_URL)
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to initialize WebViewIndexedDbProxy", t)
+            recordProxyDiagnostic(
+                level = "ERROR",
+                code = "WEBVIEW_IDB_PROXY_UNAVAILABLE",
+                message = "WEBVIEW_IDB_PROXY_UNAVAILABLE: Failed to initialize WebViewIndexedDbProxy (${t.message ?: t.javaClass.simpleName})",
+                sourceFile = "WebViewIndexedDbProxy.kt",
+                lineNumber = 199,
+                throwable = t
+            )
             notifyReady(success = false)
         }
     }
@@ -228,6 +297,14 @@ class WebViewIndexedDbProxy private constructor(
             Log.i(TAG, "Attached persistent WebMessagePortCompat channel to headless IDB proxy")
         }.onFailure { err ->
             Log.w(TAG, "Failed attaching WebMessagePortCompat channel; using evaluateJavascript fallback", err)
+            recordProxyDiagnostic(
+                level = "WARN",
+                code = "WEBVIEW_IDB_PORT_FALLBACK",
+                message = "Failed attaching WebMessagePortCompat channel; using evaluateJavascript fallback (${err.message ?: err.javaClass.simpleName})",
+                sourceFile = "WebViewIndexedDbProxy.kt",
+                lineNumber = 230,
+                throwable = err
+            )
         }
     }
 
@@ -271,6 +348,14 @@ class WebViewIndexedDbProxy private constructor(
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Malformed IDBProxy message", t)
+            recordProxyDiagnostic(
+                level = "WARN",
+                code = "WEBVIEW_IDB_MALFORMED_MESSAGE",
+                message = "Malformed IDBProxy message: ${t.message ?: t.javaClass.simpleName}",
+                sourceFile = "WebViewIndexedDbProxy.kt",
+                lineNumber = 273,
+                throwable = t
+            )
         }
     }
 

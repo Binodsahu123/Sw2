@@ -112,7 +112,9 @@ uint64_t KiwiProcessManager::BeginExecutionWatchdog(const std::string& extension
     lease.leaseId = leaseId;
     lease.extensionId = extensionId;
     lease.generationId = generationId;
-    lease.deadlineMs = NowMs() + std::clamp<uint64_t>(timeoutMs, 2000ULL, 120000ULL);
+    lease.stage = stage ? stage : "exec";
+    lease.timeoutMs = std::clamp<uint64_t>(timeoutMs, 2000ULL, 120000ULL);
+    lease.deadlineMs = NowMs() + lease.timeoutMs;
     lease.terminated = false;
 
     {
@@ -133,7 +135,13 @@ void KiwiProcessManager::EndExecutionWatchdog(uint64_t leaseId) {
 
 void KiwiProcessManager::WatchdogLoop() {
     while (m_watchdogRunning.load()) {
-        std::vector<std::pair<std::string, int32_t>> expired;
+        struct ExpiredLeaseTarget {
+            std::string extensionId;
+            int32_t generationId;
+            std::string stage;
+            uint64_t timeoutMs;
+        };
+        std::vector<ExpiredLeaseTarget> expired;
         {
             std::unique_lock<std::mutex> lock(m_watchdogMutex);
             m_watchdogCv.wait_for(lock, std::chrono::milliseconds(500), [this] {
@@ -145,18 +153,29 @@ void KiwiProcessManager::WatchdogLoop() {
             for (auto& kv : m_activeLeases) {
                 if (!kv.second.terminated && now >= kv.second.deadlineMs) {
                     kv.second.terminated = true;
-                    expired.emplace_back(kv.second.extensionId, kv.second.generationId);
+                    expired.push_back(ExpiredLeaseTarget{
+                        kv.second.extensionId,
+                        kv.second.generationId,
+                        kv.second.stage,
+                        kv.second.timeoutMs
+                    });
                 }
             }
         }
 
         for (const auto& target : expired) {
             m_watchdogTerminations.fetch_add(1, std::memory_order_relaxed);
-            LOGE("[KiwiProcessManager] Native CPU watchdog triggered for extension=%s gen=%d; forcing V8 TerminateExecution()",
-                 target.first.c_str(), target.second);
-            V8IsolateManager::GetInstance().TerminateWorkerExecution(target.first, target.second);
+            LOGE("[KiwiProcessManager] Native CPU watchdog triggered for extension=%s gen=%d stage=%s timeoutMs=%llu; forcing V8 TerminateExecution()",
+                 target.extensionId.c_str(), target.generationId, target.stage.c_str(),
+                 static_cast<unsigned long long>(target.timeoutMs));
+            V8IsolateManager::GetInstance().TerminateWorkerExecution(target.extensionId, target.generationId);
             KiwiExtensionRegistry::GetInstance().TransitionState(
-                target.first, target.second, KiwiWorkerLifecycleState::CRASHED, "NATIVE_CPU_WATCHDOG_TIMEOUT");
+                target.extensionId, target.generationId, KiwiWorkerLifecycleState::CRASHED, "NATIVE_CPU_WATCHDOG_TIMEOUT");
+            DispatchWorkerError(
+                target.extensionId,
+                target.generationId,
+                std::string("NATIVE_CPU_WATCHDOG_TIMEOUT: Execution in stage=") + target.stage +
+                    " exceeded " + std::to_string(target.timeoutMs) + "ms [kiwi_process_manager.cpp:157]");
         }
     }
 }

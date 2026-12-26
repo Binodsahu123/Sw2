@@ -579,6 +579,12 @@ bool V8ExtensionContext::ExecuteScriptWithResult(const std::string& scriptConten
     }
 
     m_isolate->PerformMicrotaskCheckpoint();
+    if (try_catch.HasTerminated() || m_isolate->IsExecutionTerminating()) {
+        m_isolate->CancelTerminateExecution();
+        DispatchWorkerError(m_extensionId, m_generationId,
+                            "V8_EXECUTION_TERMINATED: Microtask checkpoint interrupted in ExecuteScript [v8_context.cpp:582]");
+        return false;
+    }
     V8EngineRuntime::PumpMessageLoop(m_isolate);
 
     LOG_CRASH_BOUNDARY_I("[CRASH_BOUNDARY] Stage: worker script compilation/evaluation | Status: SUCCESS | Extension: %s | Generation: %d",
@@ -800,7 +806,8 @@ bool V8ExtensionContext::DispatchEvent(const std::string& eventName, const std::
     if (v8::Local<v8::Function>::Cast(dispatchValue)->Call(context, context->Global(), 2, argv).IsEmpty()) {
         if (try_catch.HasTerminated()) {
             m_isolate->CancelTerminateExecution();
-            DispatchWorkerError(m_extensionId, m_generationId, "V8_EXECUTION_TERMINATED");
+            DispatchWorkerError(m_extensionId, m_generationId,
+                                std::string("V8_EXECUTION_TERMINATED: Event=") + eventName + " [v8_context.cpp:803]");
             return false;
         }
         v8::String::Utf8Value err(m_isolate, try_catch.Exception());
@@ -811,6 +818,12 @@ bool V8ExtensionContext::DispatchEvent(const std::string& eventName, const std::
         return false;
     }
     m_isolate->PerformMicrotaskCheckpoint();
+    if (try_catch.HasTerminated() || m_isolate->IsExecutionTerminating()) {
+        m_isolate->CancelTerminateExecution();
+        DispatchWorkerError(m_extensionId, m_generationId,
+                            std::string("V8_EXECUTION_TERMINATED: Microtask checkpoint interrupted in DispatchEvent(") + eventName + ") [v8_context.cpp:814]");
+        return false;
+    }
     V8EngineRuntime::PumpMessageLoop(m_isolate);
     LOG_CRASH_BOUNDARY_I("[CRASH_BOUNDARY] Stage: first lifecycle event dispatch | Status: SUCCESS | Extension: %s | Generation: %d | Event: %s",
                          m_extensionId.c_str(), m_generationId, eventName.c_str());
@@ -860,7 +873,8 @@ bool V8ExtensionContext::ResolveHostCall(const std::string& requestId, const std
     if (!v8::Local<v8::Function>::Cast(resolveValue)->Call(context, context->Global(), 3, argv).ToLocal(&callResult)) {
         if (try_catch.HasTerminated()) {
             m_isolate->CancelTerminateExecution();
-            DispatchWorkerError(m_extensionId, m_generationId, "V8_EXECUTION_TERMINATED");
+            DispatchWorkerError(m_extensionId, m_generationId,
+                                std::string("V8_EXECUTION_TERMINATED: ResolveHostCall(") + requestId + ") [v8_context.cpp:863]");
             return false;
         }
         v8::String::Utf8Value err(m_isolate, try_catch.Exception());
@@ -873,6 +887,12 @@ bool V8ExtensionContext::ResolveHostCall(const std::string& requestId, const std
     }
     if (pumpMicrotasks) {
         m_isolate->PerformMicrotaskCheckpoint();
+        if (try_catch.HasTerminated() || m_isolate->IsExecutionTerminating()) {
+            m_isolate->CancelTerminateExecution();
+            DispatchWorkerError(m_extensionId, m_generationId,
+                                std::string("V8_EXECUTION_TERMINATED: Microtask checkpoint interrupted in ResolveHostCall(") + requestId + ") [v8_context.cpp:876]");
+            return false;
+        }
         V8EngineRuntime::PumpMessageLoop(m_isolate);
     }
     return delivered;
@@ -1705,7 +1725,8 @@ bool V8ExtensionContext::FireTimer(int timerId) {
     if (v8::Local<v8::Function>::Cast(value)->Call(context, context->Global(), 1, argv).IsEmpty()) {
         if (try_catch.HasTerminated()) {
             m_isolate->CancelTerminateExecution();
-            DispatchWorkerError(m_extensionId, m_generationId, "V8_EXECUTION_TERMINATED");
+            DispatchWorkerError(m_extensionId, m_generationId,
+                                std::string("V8_EXECUTION_TERMINATED: FireTimer(") + std::to_string(timerId) + ") [v8_context.cpp:1708]");
             return false;
         }
         if (try_catch.HasCaught()) {
@@ -1715,6 +1736,12 @@ bool V8ExtensionContext::FireTimer(int timerId) {
         return true;
     }
     m_isolate->PerformMicrotaskCheckpoint();
+    if (try_catch.HasTerminated() || m_isolate->IsExecutionTerminating()) {
+        m_isolate->CancelTerminateExecution();
+        DispatchWorkerError(m_extensionId, m_generationId,
+                            std::string("V8_EXECUTION_TERMINATED: Microtask checkpoint interrupted in FireTimer(") + std::to_string(timerId) + ") [v8_context.cpp:1718]");
+        return false;
+    }
     V8EngineRuntime::PumpMessageLoop(m_isolate);
     return true;
 }
