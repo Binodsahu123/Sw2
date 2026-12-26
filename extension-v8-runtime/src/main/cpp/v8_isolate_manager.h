@@ -48,7 +48,7 @@ public:
     bool ExecuteScriptWithResult(const std::string& extensionId, int generationId, const std::string& scriptContent, std::string* resultJson);
     bool DispatchEvent(const std::string& extensionId, int generationId, const std::string& eventName, const std::string& payloadJson);
     bool FireTimer(const std::string& extensionId, int generationId, int timerId);
-    void ResolveHostCall(const std::string& extensionId, int generationId, const std::string& requestId, const std::string& resultJson, const std::string& errorMsg);
+    bool ResolveHostCall(const std::string& extensionId, int generationId, const std::string& requestId, const std::string& resultJson, const std::string& errorMsg);
     bool TerminateWorkerExecution(const std::string& extensionId, int generationId = 0);
     bool NotifyWorkerLowMemory(const std::string& extensionId, int generationId = 0);
 

@@ -467,20 +467,23 @@ Java_com_swift_browser_extensionv8_V8NativeBridge_nativeDispatchEvent(
     }
 }
 
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jboolean JNICALL
 Java_com_swift_browser_extensionv8_V8NativeBridge_nativeResolveHostApiCall(
     JNIEnv* env, jobject thiz, jstring extensionId, jint generationId, jstring requestId, jstring resultJson, jstring errorMsg) {
     if (!V8EngineRuntime::IsInitialized() || generationId <= 0 || !extensionId || !requestId) {
-        return;
+        return JNI_FALSE;
     }
     try {
         std::string extId = JStringToString(env, extensionId);
         std::string reqId = JStringToString(env, requestId);
-        if (extId.empty() || reqId.empty()) return;
+        if (extId.empty() || reqId.empty()) return JNI_FALSE;
         std::string result = JStringToString(env, resultJson);
         std::string err = JStringToString(env, errorMsg);
-        V8IsolateManager::GetInstance().ResolveHostCall(extId, generationId, reqId, result, err);
-    } catch (...) {}
+        const bool delivered = V8IsolateManager::GetInstance().ResolveHostCall(extId, generationId, reqId, result, err);
+        return delivered ? JNI_TRUE : JNI_FALSE;
+    } catch (...) {
+        return JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

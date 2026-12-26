@@ -570,7 +570,6 @@ object V8NativeBridge {
         if (!readyForNativeOperation()) return false
         return try {
             nativeResolveHostApiCall(extensionId.trim(), generationId, requestId.trim(), resultJson, errorMsg)
-            true
         } catch (e: Throwable) {
             logE(TAG, "resolveHostApiCall crashed safely: ${e.message}", e)
             false
@@ -653,7 +652,7 @@ object V8NativeBridge {
     external fun nativeExecuteScriptResult(extensionId: String, generationId: Int, scriptContent: String): String?
     external fun nativeDispatchEvent(extensionId: String, generationId: Int, eventName: String, payloadJson: String): Boolean
     external fun nativeFireTimer(extensionId: String, generationId: Int, timerId: Int): Boolean
-    external fun nativeResolveHostApiCall(extensionId: String, generationId: Int, requestId: String, resultJson: String, errorMsg: String)
+    external fun nativeResolveHostApiCall(extensionId: String, generationId: Int, requestId: String, resultJson: String, errorMsg: String): Boolean
     external fun nativeTerminateWorker(extensionId: String, generationId: Int): Boolean
     external fun nativeNotifyLowMemory(extensionId: String, generationId: Int): Boolean
     external fun nativeStopWorker(extensionId: String): Boolean

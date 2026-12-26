@@ -359,13 +359,19 @@ bool V8IsolateManager::FireTimer(const std::string& extensionId, int generationI
     return worker->context->FireTimer(timerId);
 }
 
-void V8IsolateManager::ResolveHostCall(const std::string& extensionId, int generationId, const std::string& requestId, const std::string& resultJson, const std::string& errorMsg) {
+bool V8IsolateManager::ResolveHostCall(const std::string& extensionId, int generationId, const std::string& requestId, const std::string& resultJson, const std::string& errorMsg) {
     auto worker = FindWorker(extensionId, generationId);
-    if (!worker) return;
+    if (!worker) {
+        LOGE("ResolveHostCall dropped (worker not found) ext=%s gen=%d req=%s", extensionId.c_str(), generationId, requestId.c_str());
+        return false;
+    }
     ScopedKiwiExecutionGuard guard(extensionId, worker->generationId, "ResolveHostCall", 15000ULL);
     std::lock_guard<std::recursive_mutex> lock(worker->workerMutex);
-    if (worker->disposed.load(std::memory_order_acquire) || !worker->context) return;
-    worker->context->ResolveHostCall(requestId, resultJson, errorMsg);
+    if (worker->disposed.load(std::memory_order_acquire) || !worker->context) {
+        LOGE("ResolveHostCall dropped (worker disposed/no context) ext=%s gen=%d req=%s", extensionId.c_str(), generationId, requestId.c_str());
+        return false;
+    }
+    return worker->context->ResolveHostCall(requestId, resultJson, errorMsg);
 }
 
 bool V8IsolateManager::StopWorker(const std::string& extensionId, int generationId) {

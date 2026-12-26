@@ -35,7 +35,7 @@ public:
     bool ImportScriptsSync(const std::vector<std::string>& scriptUrls);
     bool ExecuteScriptWithResult(const std::string& scriptContent, std::string* resultJson);
     bool DispatchEvent(const std::string& eventName, const std::string& payloadJson);
-    void ResolveHostCall(const std::string& requestId, const std::string& resultJson, const std::string& errorMsg, bool pumpMicrotasks = true);
+    bool ResolveHostCall(const std::string& requestId, const std::string& resultJson, const std::string& errorMsg, bool pumpMicrotasks = true);
     bool FireTimer(int timerId);
     bool NotifyLowMemory();
 

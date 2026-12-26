@@ -817,9 +817,12 @@ bool V8ExtensionContext::DispatchEvent(const std::string& eventName, const std::
     return true;
 }
 
-void V8ExtensionContext::ResolveHostCall(const std::string& requestId, const std::string& resultJson, const std::string& errorMsg, bool pumpMicrotasks) {
+bool V8ExtensionContext::ResolveHostCall(const std::string& requestId, const std::string& resultJson, const std::string& errorMsg, bool pumpMicrotasks) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    if (!m_isolate || m_context.IsEmpty()) return;
+    if (!m_isolate || m_context.IsEmpty()) {
+        LOGE("ResolveHostCall dropped (no isolate/context) ext=%s req=%s", m_extensionId.c_str(), requestId.c_str());
+        return false;
+    }
 
     v8::Locker locker(m_isolate);
     v8::Isolate::Scope isolate_scope(m_isolate);
@@ -830,9 +833,12 @@ void V8ExtensionContext::ResolveHostCall(const std::string& requestId, const std
     v8::TryCatch try_catch(m_isolate);
     v8::Local<v8::Value> resolveValue;
     v8::Local<v8::String> resolveName = v8::String::NewFromUtf8Literal(m_isolate, "__orionResolveHostCall");
-    if (!context->Global()->Get(context, resolveName).ToLocal(&resolveValue) || !resolveValue->IsFunction()) return;
+    if (!context->Global()->Get(context, resolveName).ToLocal(&resolveValue) || !resolveValue->IsFunction()) {
+        LOGE("ResolveHostCall dropped (__orionResolveHostCall missing) ext=%s req=%s", m_extensionId.c_str(), requestId.c_str());
+        return false;
+    }
     v8::Local<v8::String> requestValue;
-    if (!v8::String::NewFromUtf8(m_isolate, requestId.c_str(), v8::NewStringType::kNormal).ToLocal(&requestValue)) return;
+    if (!v8::String::NewFromUtf8(m_isolate, requestId.c_str(), v8::NewStringType::kNormal).ToLocal(&requestValue)) return false;
     v8::Local<v8::Value> resultValue = v8::Null(m_isolate);
     if (!resultJson.empty()) {
         v8::Local<v8::String> resultSource;
@@ -849,20 +855,26 @@ void V8ExtensionContext::ResolveHostCall(const std::string& requestId, const std
         errorValue = v8::String::Empty(m_isolate);
     }
     v8::Local<v8::Value> argv[3] = { requestValue, resultValue, errorValue };
-    if (v8::Local<v8::Function>::Cast(resolveValue)->Call(context, context->Global(), 3, argv).IsEmpty()) {
+    v8::Local<v8::Value> callResult;
+    if (!v8::Local<v8::Function>::Cast(resolveValue)->Call(context, context->Global(), 3, argv).ToLocal(&callResult)) {
         if (try_catch.HasTerminated()) {
             m_isolate->CancelTerminateExecution();
             DispatchWorkerError(m_extensionId, m_generationId, "V8_EXECUTION_TERMINATED");
-            return;
+            return false;
         }
         v8::String::Utf8Value err(m_isolate, try_catch.Exception());
-        LOGE("Host-call response callback failed for %s: %s", m_extensionId.c_str(), *err ? *err : "unknown");
-        return;
+        LOGE("Host-call response callback failed for %s/%s: %s", m_extensionId.c_str(), requestId.c_str(), *err ? *err : "unknown");
+        return false;
+    }
+    const bool delivered = callResult->IsBoolean() ? callResult->BooleanValue(m_isolate) : true;
+    if (!delivered) {
+        LOGE("ResolveHostCall JS pending entry not found ext=%s gen=%d req=%s", m_extensionId.c_str(), m_generationId, requestId.c_str());
     }
     if (pumpMicrotasks) {
         m_isolate->PerformMicrotaskCheckpoint();
         V8EngineRuntime::PumpMessageLoop(m_isolate);
     }
+    return delivered;
 }
 
 std::string V8ExtensionContext::CanonicalModulePath(const std::string& path) const {
@@ -1810,7 +1822,7 @@ bool V8ExtensionContext::DispatchEvent(const std::string& eventName, const std::
     return true;
 }
 
-void V8ExtensionContext::ResolveHostCall(const std::string& requestId, const std::string& resultJson, const std::string& errorMsg, bool pumpMicrotasks) {
+bool V8ExtensionContext::ResolveHostCall(const std::string& requestId, const std::string& resultJson, const std::string& errorMsg, bool pumpMicrotasks) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     auto it = m_pendingCalls.find(requestId);
     if (it != m_pendingCalls.end()) {
@@ -1818,7 +1830,9 @@ void V8ExtensionContext::ResolveHostCall(const std::string& requestId, const std
             it->second.callback(resultJson, errorMsg);
         }
         m_pendingCalls.erase(it);
+        return true;
     }
+    return false;
 }
 
 bool V8ExtensionContext::FireTimer(int timerId) {

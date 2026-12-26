@@ -434,7 +434,7 @@ object V8WorkerBootstrap {
 
                     global.__orionResolveHostCall = function(reqId, resultJson, errorMsg) {
                         var pending = __pendingCalls[reqId];
-                        if (!pending) return;
+                        if (!pending) return false;
                         delete __pendingCalls[reqId];
                         __clearHostCallTimeout(pending);
 
@@ -472,6 +472,7 @@ object V8WorkerBootstrap {
                                 pending.callback(parsed);
                             }
                         }
+                        return true;
                     };
 
                     // 6. ExtendableEvent and waitUntil implementation

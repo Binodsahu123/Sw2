@@ -309,7 +309,17 @@ class V8WorkerProcessService : Service() {
                     requestId = requestId,
                     resultJson = "",
                     errorMsg = reason
-                )
+                ) { delivered ->
+                    runCatching {
+                        hostCallback?.onHostCallResolved(
+                            extensionId,
+                            generationId,
+                            requestId,
+                            delivered,
+                            if (delivered) "" else reason
+                        )
+                    }
+                }
                 return
             }
             workerManager.resolveHostCall(
@@ -318,7 +328,20 @@ class V8WorkerProcessService : Service() {
                 requestId = requestId,
                 resultJson = resultJson,
                 errorMsg = errorMsg
-            )
+            ) { delivered ->
+                if (!delivered) {
+                    Log.w(TAG, "HOST_CALL_NOT_DELIVERED ext=$extensionId gen=$generationId req=$requestId")
+                }
+                runCatching {
+                    hostCallback?.onHostCallResolved(
+                        extensionId,
+                        generationId,
+                        requestId,
+                        delivered,
+                        if (delivered) "" else "V8_RESOLVE_HOST_CALL_NOT_DELIVERED"
+                    )
+                }
+            }
         }
 
         override fun scheduleNativeTimer(

@@ -120,6 +120,7 @@ class RemoteV8WorkerClient(
     private val cachedPolicies = ConcurrentHashMap<String, CachedExtensionPolicy>()
     private val pendingStartCallbacks = ConcurrentHashMap<String, MutableList<(Boolean, String?) -> Unit>>()
     private val pendingEventCallbacks = ConcurrentHashMap<String, (Boolean) -> Unit>()
+    private val pendingHostResolveCallbacks = ConcurrentHashMap<String, (Boolean) -> Unit>()
 
     var onHostApiCall: ((String, Int, String, String, String) -> Unit)? = null
     var onWorkerCrash: ((String, String) -> Unit)? = null
@@ -191,6 +192,21 @@ class RemoteV8WorkerClient(
                 ipcExecutor.execute {
                     resolveHostCall(extensionId, generationId, requestId, "", reason)
                 }
+            }
+        }
+
+        override fun onHostCallResolved(
+            extensionId: String,
+            generationId: Int,
+            requestId: String,
+            delivered: Boolean,
+            reason: String?
+        ) {
+            if (!delivered) {
+                Log.w(TAG, "HOST_CALL_ACK_FAILED ext=$extensionId gen=$generationId req=$requestId reason=${reason.orEmpty()}")
+            }
+            pendingHostResolveCallbacks.remove(requestId)?.let { cb ->
+                runCatching { cb(delivered) }
             }
         }
 
@@ -630,15 +646,23 @@ class RemoteV8WorkerClient(
         onDelivered: ((Boolean) -> Unit)? = null
     ) {
         val svc = service?.takeIf { it.asBinder().isBinderAlive }
-        if (svc == null || remoteWorkers[extensionId] != generationId) {
+        val activeGen = remoteWorkers[extensionId]
+        if (svc == null || activeGen != generationId) {
+            Log.w(
+                TAG,
+                "resolveHostCall dropped ext=$extensionId req=$requestId expectedGen=$generationId actualGen=$activeGen serviceAlive=${svc != null}"
+            )
             onDelivered?.invoke(false)
             return
+        }
+        if (onDelivered != null) {
+            pendingHostResolveCallbacks[requestId] = onDelivered
         }
         try {
             val encoded = V8IpcPayloadCodec.encode(appContext, resultJson, "host_res")
             svc.resolveHostCall(extensionId, generationId, requestId, encoded.value, encoded.isFilePath, errorMsg)
-            onDelivered?.invoke(true)
         } catch (t: Throwable) {
+            pendingHostResolveCallbacks.remove(requestId)
             Log.w(TAG, "resolveHostCall IPC failed for $extensionId/$requestId", t)
             onDelivered?.invoke(false)
         }
