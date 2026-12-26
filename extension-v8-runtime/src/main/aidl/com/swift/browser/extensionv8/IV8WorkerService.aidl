@@ -1,5 +1,6 @@
 package com.swift.browser.extensionv8;
 
+import android.os.Bundle;
 import com.swift.browser.extensionv8.IV8WorkerHostCallback;
 
 interface IV8WorkerService {
@@ -40,6 +41,13 @@ interface IV8WorkerService {
         String requestId,
         String resultOrPath,
         boolean isFilePath,
+        String errorMsg
+    );
+    oneway void resolveHostCallBundle(
+        String extensionId,
+        int generationId,
+        String requestId,
+        in Bundle resultBundle,
         String errorMsg
     );
     boolean scheduleNativeTimer(String extensionId, int generationId, boolean isInterval, long delayMs, int timerId);

@@ -10,6 +10,7 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <cstdlib>
 #include <cstdint>
 
 
@@ -1318,7 +1319,8 @@ bool V8ExtensionContext::InstallHostBindings(v8::Local<v8::Context> context) {
            SetGlobalFunction(context, "__orionNativeClearTimer", ClearTimerCallback) &&
            SetGlobalFunction(context, "__orionNativeImportScripts", ImportScriptsCallback) &&
            SetGlobalFunction(context, "__orionNativeUtf8Encode", Utf8EncodeCallback) &&
-           SetGlobalFunction(context, "__orionNativeUtf8Decode", Utf8DecodeCallback);
+           SetGlobalFunction(context, "__orionNativeUtf8Decode", Utf8DecodeCallback) &&
+           SetGlobalFunction(context, "__orionNativeCryptoRandom", CryptoRandomCallback);
 }
 
 namespace {
@@ -1648,6 +1650,42 @@ void V8ExtensionContext::Utf8DecodeCallback(const v8::FunctionCallbackInfo<v8::V
         return;
     }
     args.SetReturnValue(outStr);
+}
+
+void V8ExtensionContext::CryptoRandomCallback(const v8::FunctionCallbackInfo<v8::Value>& rawArgs) {
+    const OrionCallbackArgs args = UnwrapCallbackArgs(rawArgs);
+    v8::Isolate* isolate = args.isolate;
+    if (!isolate) return;
+    v8::HandleScope scope(isolate);
+
+    if (args.Length() < 1 || !args[0]->IsArrayBufferView()) {
+        isolate->ThrowException(v8::Exception::TypeError(
+            v8::String::NewFromUtf8Literal(isolate, "Failed to execute 'getRandomValues': argument is not an ArrayBufferView")));
+        return;
+    }
+    v8::Local<v8::ArrayBufferView> view = args[0].As<v8::ArrayBufferView>();
+    const size_t byteLen = view->ByteLength();
+    if (byteLen > 65536) {
+        isolate->ThrowException(v8::Exception::RangeError(
+            v8::String::NewFromUtf8Literal(isolate, "QuotaExceededError: ArrayBufferView byteLength exceeds 65536")));
+        return;
+    }
+    if (byteLen > 0) {
+        v8::Local<v8::ArrayBuffer> buffer = view->Buffer();
+        auto store = buffer->GetBackingStore();
+        if (store && store->Data()) {
+            uint8_t* dst = static_cast<uint8_t*>(store->Data()) + view->ByteOffset();
+#if defined(__ANDROID__)
+            arc4random_buf(dst, byteLen);
+#else
+            std::ifstream urandom("/dev/urandom", std::ios::in | std::ios::binary);
+            if (urandom.is_open()) {
+                urandom.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(byteLen));
+            }
+#endif
+        }
+    }
+    args.SetReturnValue(args[0]);
 }
 
 bool V8ExtensionContext::FireTimer(int timerId) {

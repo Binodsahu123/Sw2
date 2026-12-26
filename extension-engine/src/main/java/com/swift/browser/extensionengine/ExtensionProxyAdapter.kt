@@ -98,6 +98,29 @@ class ExtensionProxyAdapter(
             proxyStateListeners.remove(listener)
         }
 
+        private fun matchesBypassRuleFallback(host: String, rawRule: String): Boolean {
+            val rule = rawRule.trim().lowercase()
+            if (rule.isEmpty()) return false
+            if (rule == "<local>") return !host.contains('.') || host == "localhost" || host == "127.0.0.1"
+            if (rule.contains('*') || rule.contains('?')) {
+                val regexStr = buildString {
+                    append('^')
+                    for (ch in rule) {
+                        when (ch) {
+                            '*' -> append(".*")
+                            '?' -> append('.')
+                            '.', '+', '(', ')', '[', ']', '{', '}', '^', '$', '|', '\\' -> append('\\').append(ch)
+                            else -> append(ch)
+                        }
+                    }
+                    append('$')
+                }
+                return runCatching { Regex(regexStr).matches(host) }.getOrDefault(false)
+            }
+            if (rule.startsWith(".")) return host.endsWith(rule)
+            return host == rule || host.endsWith(".$rule")
+        }
+
         /**
          * Single Kiwi/Chromium-style network-context proxy hook shared by every OkHttp client
          * in `:extension-engine` (Service Worker + Popup/Options/Side Panel/Offscreen fetches).
@@ -114,17 +137,20 @@ class ExtensionProxyAdapter(
                         if (host.isEmpty() || host == "localhost" || host == "127.0.0.1" || host == "::1") {
                             return listOf(java.net.Proxy.NO_PROXY)
                         }
-                        if (snapshot.bypassRules.any { rule ->
-                                val r = rule.trim().lowercase().removePrefix("*.")
-                                r.isNotEmpty() && (host == r || host.endsWith(".$r"))
-                            }
+                        if (snapshot.endpoints.any { it.host.equals(host, ignoreCase = true) } ||
+                            snapshot.bypassRules.any { rule -> matchesBypassRuleFallback(host, rule) }
                         ) {
                             return listOf(java.net.Proxy.NO_PROXY)
                         }
-                        val ep = snapshot.endpoints.firstOrNull {
+                        // Java's java.net.Proxy.Type.HTTP cannot speak TLS directly to an HTTPS proxy
+                        // port without wrapping the tunnel socket. Prefer any non-HTTPS fallback hop
+                        // for OkHttp; otherwise fall back to NO_PROXY rather than stalling TLS handshakes.
+                        val matching = snapshot.endpoints.filter {
                             it.matchScheme == ProxyConfig.MATCH_ALL_SCHEMES ||
                                 it.matchScheme.equals(uri.scheme, ignoreCase = true)
-                        } ?: snapshot.endpoints.first()
+                        }.ifEmpty { snapshot.endpoints }
+                        val ep = matching.firstOrNull { !it.scheme.equals("https", ignoreCase = true) }
+                            ?: return listOf(java.net.Proxy.NO_PROXY)
                         val proxyType = when (ep.scheme.lowercase()) {
                             "socks4", "socks5", "socks" -> java.net.Proxy.Type.SOCKS
                             else -> java.net.Proxy.Type.HTTP
@@ -840,29 +866,6 @@ class ExtensionProxyAdapter(
         for (listener in proxyStateListeners) {
             runCatching { listener(snapshot) }
         }
-    }
-
-    private fun matchesBypassRuleFallback(host: String, rawRule: String): Boolean {
-        val rule = rawRule.trim().lowercase()
-        if (rule.isEmpty()) return false
-        if (rule == "<local>") return !host.contains('.') || host == "localhost" || host == "127.0.0.1"
-        if (rule.contains('*') || rule.contains('?')) {
-            val regexStr = buildString {
-                append('^')
-                for (ch in rule) {
-                    when (ch) {
-                        '*' -> append(".*")
-                        '?' -> append('.')
-                        '.', '+', '(', ')', '[', ']', '{', '}', '^', '$', '|', '\\' -> append('\\').append(ch)
-                        else -> append(ch)
-                    }
-                }
-                append('$')
-            }
-            return runCatching { Regex(regexStr).matches(host) }.getOrDefault(false)
-        }
-        if (rule.startsWith(".")) return host.endsWith(rule)
-        return host == rule || host.endsWith(".$rule")
     }
 
     private fun clearWebViewProxyOverride() {

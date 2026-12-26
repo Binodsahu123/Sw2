@@ -45,4 +45,14 @@ class V8HostTimeoutRegressionTest {
 
         registry.clear()
     }
+
+    @Test
+    fun bootstrapIncludesStructuredCloneTransactionLifecycleAndFetchAbort() {
+        val js = com.swift.browser.extensionv8.V8WorkerBootstrap.buildDefaultBootstrapScript("test_ext_sc")
+        assertTrue(js.contains("__orionScEncode"))
+        assertTrue(js.contains("__orionScDecode"))
+        assertTrue(js.contains("__orionNativeCryptoRandom"))
+        assertTrue(js.contains("TransactionInactiveError"))
+        assertTrue(js.contains("runtime.fetchAbort"))
+    }
 }

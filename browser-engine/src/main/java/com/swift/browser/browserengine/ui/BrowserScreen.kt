@@ -2051,6 +2051,7 @@ fun BrowserScreen(
                                                 }
                                             )
 
+                                            /* Commented out duplicate Kiwi Extensions menu item per user request
                                             DropdownMenuItem(
                                                 text = { Text("Kiwi Extensions") },
                                                 leadingIcon = { Icon(Icons.Default.Extension, contentDescription = null, tint = Color(0xFF10B981)) },
@@ -2060,6 +2061,7 @@ fun BrowserScreen(
                                                     }
                                                 }
                                             )
+                                            */
 
                                             DropdownMenuItem(
                                                 text = {
@@ -2571,7 +2573,7 @@ fun BrowserScreen(
         // Extension Engine UI Overlay Host
         com.swift.browser.extensionengine.ui.ExtensionEngineUi(api = extensionApi)
 
-        // Standalone Kiwi Extension Engine WebUI Host
+        /* Standalone Kiwi Extension Engine WebUI Host commented out per user request
         val kiwiExtensionEngine = remember(context) {
             com.swift.browser.kiwiextension.KiwiExtensionEngineProvider.getInstance(context)
         }
@@ -2579,6 +2581,7 @@ fun BrowserScreen(
             engine = kiwiExtensionEngine,
             onDismiss = { kiwiExtensionEngine.closeManagerUi() }
         )
+        */
 
         // Extensions Dialog
         ExtensionsManagementDialog(

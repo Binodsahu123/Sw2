@@ -66,7 +66,7 @@ dependencies {
     implementation(project(":backup-engine"))
     implementation(project(":network-stats-engine"))
     implementation(project(":extension-engine"))
-    implementation(project(":kiwi-extension-engine"))
+    // implementation(project(":kiwi-extension-engine")) // Temporarily deactivated per user request
     implementation(project(":network-core"))
     implementation(project(":analytics-core"))
     implementation(project(":download-ui-engine"))

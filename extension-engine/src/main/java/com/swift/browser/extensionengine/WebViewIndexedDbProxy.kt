@@ -2,15 +2,19 @@ package com.swift.browser.extensionengine
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebMessagePortCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.CompletableDeferred
@@ -47,6 +51,9 @@ class WebViewIndexedDbProxy private constructor(
     @Volatile
     private var pageReady = false
 
+    @Volatile
+    private var proxyChannelPort: WebMessagePortCompat? = null
+
     private val pendingReadyDeferreds = java.util.Collections.synchronizedList(mutableListOf<CompletableDeferred<Boolean>>())
 
     private val pendingCalls = ConcurrentHashMap<String, CompletableDeferred<Any?>>()
@@ -54,7 +61,7 @@ class WebViewIndexedDbProxy private constructor(
     @Volatile
     private var lastStage = "idle"
 
-    fun debugState(): String = "pageReady=$pageReady hasWebView=${webView != null} pending=${pendingCalls.size} lastStage=$lastStage"
+    fun debugState(): String = "pageReady=$pageReady hasWebView=${webView != null} hasPort=${proxyChannelPort != null} pending=${pendingCalls.size} lastStage=$lastStage"
 
     suspend fun dispatchAsync(extId: String, op: String, req: JSONObject): Any {
         lastStage = "ensure_ready:$op"
@@ -76,6 +83,12 @@ class WebViewIndexedDbProxy private constructor(
             if (wv == null) {
                 deferred.completeExceptionally(IllegalStateException("WEBVIEW_IDB_PROXY_UNAVAILABLE"))
                 return@post
+            }
+            val port = proxyChannelPort
+            if (port != null) {
+                lastStage = "port:$op:$payloadLen"
+                val posted = runCatching { port.postMessage(WebMessageCompat(jsEnvelope)) }.isSuccess
+                if (posted) return@post
             }
             lastStage = "eval:$op:$payloadLen"
             wv.evaluateJavascript("window.__orionIdbProxyHandle(${JSONObject.quote(jsEnvelope)});", null)
@@ -161,6 +174,12 @@ class WebViewIndexedDbProxy private constructor(
                     // Block any unexpected external requests from the headless proxy page.
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    Log.e(TAG, "IDBProxy WebView renderer exited (didCrash=${detail?.didCrash()}); resetting proxy state")
+                    resetDeadWebView()
+                    return true
+                }
             }
             if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                 WebViewCompat.addWebMessageListener(
@@ -182,11 +201,63 @@ class WebViewIndexedDbProxy private constructor(
         }
     }
 
+    private fun attachWebMessageChannelOnMain() {
+        val wv = webView ?: return
+        if (proxyChannelPort != null) return
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.CREATE_WEB_MESSAGE_CHANNEL) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.POST_WEB_MESSAGE)
+        ) {
+            return
+        }
+        runCatching {
+            val channel = WebViewCompat.createWebMessageChannel(wv)
+            val mainPort = channel[0]
+            val pagePort = channel[1]
+            mainPort.setWebMessageCallback(object : WebMessagePortCompat.WebMessageCallbackCompat() {
+                override fun onMessage(port: WebMessagePortCompat, message: WebMessageCompat?) {
+                    val data = message?.data ?: return
+                    handleProxyMessage(data)
+                }
+            })
+            WebViewCompat.postWebMessage(
+                wv,
+                WebMessageCompat("__orion_init_port__", arrayOf(pagePort)),
+                Uri.parse(PROXY_ORIGIN)
+            )
+            proxyChannelPort = mainPort
+            Log.i(TAG, "Attached persistent WebMessagePortCompat channel to headless IDB proxy")
+        }.onFailure { err ->
+            Log.w(TAG, "Failed attaching WebMessagePortCompat channel; using evaluateJavascript fallback", err)
+        }
+    }
+
+    private fun resetDeadWebView() {
+        val oldWebView: WebView?
+        synchronized(initLock) {
+            pageReady = false
+            runCatching { proxyChannelPort?.close() }
+            proxyChannelPort = null
+            oldWebView = webView
+            webView = null
+            val readySnapshot = pendingReadyDeferreds.toList()
+            pendingReadyDeferreds.clear()
+            readySnapshot.forEach { it.complete(false) }
+        }
+        val keys = pendingCalls.keys.toList()
+        for (callId in keys) {
+            pendingCalls.remove(callId)?.completeExceptionally(IllegalStateException("WEBVIEW_IDB_RENDERER_GONE"))
+        }
+        if (oldWebView != null) {
+            runCatching { oldWebView.destroy() }
+        }
+    }
+
     private fun handleProxyMessage(raw: String) {
         try {
             val msg = JSONObject(raw)
             if (msg.optString("type") == "ready") {
                 lastStage = "ready"
+                mainHandler.post { attachWebMessageChannelOnMain() }
                 notifyReady(success = true)
                 return
             }
@@ -304,9 +375,250 @@ class WebViewIndexedDbProxy private constructor(
 
               function bufToB64(buf) {
                 var bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf || 0);
-                var s = '';
-                for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
-                return btoa(s);
+                var CHUNK = 0x8000;
+                var parts = [];
+                for (var i = 0; i < bytes.length; i += CHUNK) {
+                  var sub = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
+                  parts.push(String.fromCharCode.apply(null, sub));
+                }
+                return btoa(parts.join(''));
+              }
+
+              var __TYPED_ARRAYS = {
+                Int8Array: Int8Array,
+                Uint8Array: Uint8Array,
+                Uint8ClampedArray: Uint8ClampedArray,
+                Int16Array: Int16Array,
+                Uint16Array: Uint16Array,
+                Int32Array: Int32Array,
+                Uint32Array: Uint32Array,
+                Float32Array: Float32Array,
+                Float64Array: Float64Array
+              };
+              if (typeof BigInt64Array === 'function') __TYPED_ARRAYS.BigInt64Array = BigInt64Array;
+              if (typeof BigUint64Array === 'function') __TYPED_ARRAYS.BigUint64Array = BigUint64Array;
+
+              function scDecode(wire) {
+                var table = Object.create(null);
+                function dec(node) {
+                  if (node === null || typeof node !== 'object') return node;
+                  if (Array.isArray(node)) {
+                    var arr = new Array(node.length);
+                    for (var i = 0; i < node.length; i++) arr[i] = dec(node[i]);
+                    return arr;
+                  }
+                  var tag = node.__orionScType;
+                  if (typeof tag !== 'string') {
+                    var out = {};
+                    var keys = Object.keys(node);
+                    for (var k = 0; k < keys.length; k++) {
+                      out[keys[k]] = dec(node[keys[k]]);
+                    }
+                    return out;
+                  }
+                  if (tag === 'Undef') return undefined;
+                  if (tag === 'Ref') return table[node.id];
+                  if (tag === 'Num') {
+                    if (node.v === 'NaN') return NaN;
+                    if (node.v === 'Inf') return Infinity;
+                    if (node.v === '-Inf') return -Infinity;
+                    if (node.v === '-0') return -0;
+                    return Number(node.v);
+                  }
+                  if (tag === 'BigInt') return BigInt(node.v);
+                  if (tag === 'Date') {
+                    var d = new Date(node.t);
+                    if (node.id !== undefined) table[node.id] = d;
+                    return d;
+                  }
+                  if (tag === 'RegExp') {
+                    var re = new RegExp(node.s, node.f || '');
+                    if (node.id !== undefined) table[node.id] = re;
+                    return re;
+                  }
+                  if (tag === 'ArrayBuffer') {
+                    var ab = b64ToBuf(node.b64);
+                    if (node.id !== undefined) table[node.id] = ab;
+                    return ab;
+                  }
+                  if (tag === 'TypedArray') {
+                    var rawBuf = b64ToBuf(node.b64);
+                    var viewOut;
+                    if (node.kind === 'DataView') {
+                      viewOut = new DataView(rawBuf);
+                    } else {
+                      var Ctor = __TYPED_ARRAYS[node.kind] || Uint8Array;
+                      viewOut = new Ctor(rawBuf);
+                    }
+                    if (node.id !== undefined) table[node.id] = viewOut;
+                    return viewOut;
+                  }
+                  if (tag === 'Blob') {
+                    var blobOut = new Blob([b64ToBuf(node.b64)], { type: node.type || '' });
+                    if (node.id !== undefined) table[node.id] = blobOut;
+                    return blobOut;
+                  }
+                  if (tag === 'Error') {
+                    var errOut = new Error(node.message || '');
+                    errOut.name = node.name || 'Error';
+                    if (node.stack) errOut.stack = node.stack;
+                    if (node.id !== undefined) table[node.id] = errOut;
+                    return errOut;
+                  }
+                  if (tag === 'Map') {
+                    var mOut = new Map();
+                    if (node.id !== undefined) table[node.id] = mOut;
+                    var me = node.entries || [];
+                    for (var mi = 0; mi < me.length; mi++) mOut.set(dec(me[mi][0]), dec(me[mi][1]));
+                    return mOut;
+                  }
+                  if (tag === 'Set') {
+                    var sOut = new Set();
+                    if (node.id !== undefined) table[node.id] = sOut;
+                    var sv = node.values || [];
+                    for (var si = 0; si < sv.length; si++) sOut.add(dec(sv[si]));
+                    return sOut;
+                  }
+                  if (tag === 'Array') {
+                    var aOut = new Array(Number(node.len || 0));
+                    if (node.id !== undefined) table[node.id] = aOut;
+                    var ae = node.entries || [];
+                    for (var ai = 0; ai < ae.length; ai++) aOut[ae[ai][0]] = dec(ae[ai][1]);
+                    return aOut;
+                  }
+                  if (tag === 'Obj' || tag === 'EscapedObject') {
+                    var oOut = {};
+                    if (node.id !== undefined) table[node.id] = oOut;
+                    var oe = node.entries || [];
+                    for (var oi = 0; oi < oe.length; oi++) oOut[oe[oi][0]] = dec(oe[oi][1]);
+                    return oOut;
+                  }
+                  return node;
+                }
+                return dec(wire);
+              }
+
+              async function scEncodeAsync(root) {
+                var counts = new Map();
+                var stack = [root];
+                while (stack.length > 0) {
+                  var cur = stack.pop();
+                  if (cur === null || typeof cur !== 'object') continue;
+                  var c = counts.get(cur) || 0;
+                  counts.set(cur, c + 1);
+                  if (c > 0) continue;
+                  if (cur instanceof Map) {
+                    cur.forEach(function(v, k) { stack.push(k); stack.push(v); });
+                  } else if (cur instanceof Set) {
+                    cur.forEach(function(v) { stack.push(v); });
+                  } else if (Array.isArray(cur)) {
+                    for (var i = 0; i < cur.length; i++) if (i in cur) stack.push(cur[i]);
+                  } else if (!(cur instanceof Date || cur instanceof RegExp || cur instanceof ArrayBuffer || ArrayBuffer.isView(cur) || cur instanceof Blob || cur instanceof Error)) {
+                    var ks = Object.keys(cur);
+                    for (var j = 0; j < ks.length; j++) stack.push(cur[ks[j]]);
+                  }
+                }
+                var ids = new Map();
+                var nextId = 1;
+                async function enc(val) {
+                  if (val === undefined) return { __orionScType: 'Undef' };
+                  if (typeof val === 'number') {
+                    if (Number.isNaN(val)) return { __orionScType: 'Num', v: 'NaN' };
+                    if (val === Infinity) return { __orionScType: 'Num', v: 'Inf' };
+                    if (val === -Infinity) return { __orionScType: 'Num', v: '-Inf' };
+                    if (Object.is(val, -0)) return { __orionScType: 'Num', v: '-0' };
+                    return val;
+                  }
+                  if (typeof val === 'bigint') return { __orionScType: 'BigInt', v: val.toString() };
+                  if (val === null || typeof val !== 'object') return val;
+                  var shared = (counts.get(val) || 0) > 1;
+                  if (shared && ids.has(val)) return { __orionScType: 'Ref', id: ids.get(val) };
+                  var id = shared ? (nextId++) : undefined;
+                  if (shared) ids.set(val, id);
+
+                  if (val instanceof Date) {
+                    var dObj = { __orionScType: 'Date', t: val.getTime() };
+                    if (id !== undefined) dObj.id = id;
+                    return dObj;
+                  }
+                  if (val instanceof RegExp) {
+                    var rObj = { __orionScType: 'RegExp', s: val.source, f: val.flags };
+                    if (id !== undefined) rObj.id = id;
+                    return rObj;
+                  }
+                  if (val instanceof ArrayBuffer) {
+                    var abObj = { __orionScType: 'ArrayBuffer', b64: bufToB64(val) };
+                    if (id !== undefined) abObj.id = id;
+                    return abObj;
+                  }
+                  if (ArrayBuffer.isView(val)) {
+                    var u8 = new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+                    var kind = (val instanceof DataView) ? 'DataView' : ((val.constructor && val.constructor.name) || 'Uint8Array');
+                    var taObj = { __orionScType: 'TypedArray', kind: kind, b64: bufToB64(u8) };
+                    if (id !== undefined) taObj.id = id;
+                    return taObj;
+                  }
+                  if (typeof Blob === 'function' && val instanceof Blob) {
+                    var bBuf = await val.arrayBuffer();
+                    var bObj = { __orionScType: 'Blob', type: val.type || '', b64: bufToB64(bBuf) };
+                    if (id !== undefined) bObj.id = id;
+                    return bObj;
+                  }
+                  if (val instanceof Error) {
+                    var eObj = { __orionScType: 'Error', name: val.name || 'Error', message: val.message || '', stack: val.stack || '' };
+                    if (id !== undefined) eObj.id = id;
+                    return eObj;
+                  }
+                  if (val instanceof Map) {
+                    var mEntries = [];
+                    var mPairs = Array.from(val.entries());
+                    for (var mi = 0; mi < mPairs.length; mi++) mEntries.push([await enc(mPairs[mi][0]), await enc(mPairs[mi][1])]);
+                    var mObj = { __orionScType: 'Map', entries: mEntries };
+                    if (id !== undefined) mObj.id = id;
+                    return mObj;
+                  }
+                  if (val instanceof Set) {
+                    var sVals = [];
+                    var sItems = Array.from(val.values());
+                    for (var si = 0; si < sItems.length; si++) sVals.push(await enc(sItems[si]));
+                    var sObj = { __orionScType: 'Set', values: sVals };
+                    if (id !== undefined) sObj.id = id;
+                    return sObj;
+                  }
+                  if (Array.isArray(val)) {
+                    var sparse = shared;
+                    if (!sparse) {
+                      for (var ai = 0; ai < val.length; ai++) {
+                        if (!(ai in val)) { sparse = true; break; }
+                      }
+                    }
+                    if (!sparse) {
+                      var plainArr = new Array(val.length);
+                      for (var pi = 0; pi < val.length; pi++) plainArr[pi] = await enc(val[pi]);
+                      return plainArr;
+                    }
+                    var aEntries = [];
+                    var aKeys = Object.keys(val);
+                    for (var ak = 0; ak < aKeys.length; ak++) aEntries.push([aKeys[ak], await enc(val[aKeys[ak]])]);
+                    var aObj = { __orionScType: 'Array', len: val.length, entries: aEntries };
+                    if (id !== undefined) aObj.id = id;
+                    return aObj;
+                  }
+                  var keys = Object.keys(val);
+                  if (shared || Object.prototype.hasOwnProperty.call(val, '__orionScType')) {
+                    var oEntries = [];
+                    for (var ok = 0; ok < keys.length; ok++) oEntries.push([keys[ok], await enc(val[keys[ok]])]);
+                    var wObj = { __orionScType: shared ? 'Obj' : 'EscapedObject', entries: oEntries };
+                    if (id !== undefined) wObj.id = id;
+                    return wObj;
+                  }
+                  var plainObj = {};
+                  for (var pk = 0; pk < keys.length; pk++) {
+                    plainObj[keys[pk]] = await enc(val[keys[pk]]);
+                  }
+                  return plainObj;
+                }
+                return await enc(root);
               }
 
               function hydrateCryptoAlg(extId, alg) {
@@ -412,14 +724,27 @@ class WebViewIndexedDbProxy private constructor(
                 throw new DOMException('Unsupported crypto operation: ' + subOp, 'NotSupportedError');
               }
 
+              var activeProxyPort = null;
               function send(obj) {
                 var json = JSON.stringify(obj);
-                if (window.idbProxyBridge && typeof window.idbProxyBridge.postMessage === 'function') {
+                if (activeProxyPort) {
+                  activeProxyPort.postMessage(json);
+                } else if (window.idbProxyBridge && typeof window.idbProxyBridge.postMessage === 'function') {
                   window.idbProxyBridge.postMessage(json);
                 } else if (window.idbProxyLegacyBridge && typeof window.idbProxyLegacyBridge.postMessage === 'function') {
                   window.idbProxyLegacyBridge.postMessage(json);
                 }
               }
+              window.addEventListener('message', function(evt) {
+                if (evt && evt.data === '__orion_init_port__' && evt.ports && evt.ports[0]) {
+                  activeProxyPort = evt.ports[0];
+                  activeProxyPort.onmessage = function(portEvt) {
+                    if (portEvt && typeof portEvt.data === 'string') {
+                      window.__orionIdbProxyHandle(portEvt.data);
+                    }
+                  };
+                }
+              });
 
               function prefixFor(extId) {
                 return '__ext_' + String(extId || '') + '__';
@@ -444,15 +769,32 @@ class WebViewIndexedDbProxy private constructor(
                 });
               }
 
+              function txDonePromise(tx) {
+                return new Promise(function(resolve, reject) {
+                  var settled = false;
+                  tx.oncomplete = function() {
+                    if (!settled) { settled = true; resolve(); }
+                  };
+                  tx.onerror = function() {
+                    if (!settled) { settled = true; reject(tx.error || new Error('Transaction failed')); }
+                  };
+                  tx.onabort = function() {
+                    if (!settled) { settled = true; reject(tx.error || new DOMException('Transaction aborted', 'AbortError')); }
+                  };
+                });
+              }
+
               function serializeQuery(q) {
                 if (!q || q.all) return undefined;
-                if (q.type === 'key') return q.key;
+                if (q.type === 'key') return scDecode(q.key);
                 if (q.type === 'range') {
                   var hasL = q.lower !== undefined && q.lower !== null;
                   var hasU = q.upper !== undefined && q.upper !== null;
-                  if (hasL && hasU) return IDBKeyRange.bound(q.lower, q.upper, !!q.lowerOpen, !!q.upperOpen);
-                  if (hasL) return IDBKeyRange.lowerBound(q.lower, !!q.lowerOpen);
-                  if (hasU) return IDBKeyRange.upperBound(q.upper, !!q.upperOpen);
+                  var lo = hasL ? scDecode(q.lower) : undefined;
+                  var hi = hasU ? scDecode(q.upper) : undefined;
+                  if (lo !== undefined && hi !== undefined) return IDBKeyRange.bound(lo, hi, !!q.lowerOpen, !!q.upperOpen);
+                  if (lo !== undefined) return IDBKeyRange.lowerBound(lo, !!q.lowerOpen);
+                  if (hi !== undefined) return IDBKeyRange.upperBound(hi, !!q.upperOpen);
                 }
                 return undefined;
               }
@@ -698,21 +1040,24 @@ class WebViewIndexedDbProxy private constructor(
                 var query = serializeQuery(req.query);
 
                 if (op === 'put' || op === 'add') {
+                  var txPromise = txDonePromise(tx);
+                  var decVal = scDecode(req.value);
                   var r = req.hasExplicitKey
-                    ? store[op](req.value, req.key)
-                    : store[op](req.value);
+                    ? store[op](decVal, scDecode(req.key))
+                    : store[op](decVal);
                   var k = await reqToPromise(r);
-                  return { key: k === undefined ? null : k };
+                  await txPromise;
+                  return { key: await scEncodeAsync(k === undefined ? null : k) };
                 }
                 if (op === 'get') {
                   var val = await reqToPromise(target.get(query));
                   if (val === undefined) return { found: false };
-                  return { found: true, value: val };
+                  return { found: true, value: await scEncodeAsync(val) };
                 }
                 if (op === 'getKey') {
                   var pk = await reqToPromise(target.getKey(query));
                   if (pk === undefined) return { found: false };
-                  return { found: true, primaryKey: pk };
+                  return { found: true, primaryKey: await scEncodeAsync(pk) };
                 }
                 if (op === 'getAll') {
                   var items = await reqToPromise(
@@ -720,7 +1065,7 @@ class WebViewIndexedDbProxy private constructor(
                       ? target.getAll(query, Number(req.count))
                       : target.getAll(query)
                   );
-                  return { items: items || [] };
+                  return { items: await scEncodeAsync(items || []) };
                 }
                 if (op === 'getAllKeys') {
                   var keys = await reqToPromise(
@@ -728,22 +1073,26 @@ class WebViewIndexedDbProxy private constructor(
                       ? target.getAllKeys(query, Number(req.count))
                       : target.getAllKeys(query)
                   );
-                  return { items: keys || [] };
+                  return { items: await scEncodeAsync(keys || []) };
                 }
                 if (op === 'count') {
                   var cnt = await reqToPromise(target.count(query));
                   return { count: cnt || 0 };
                 }
                 if (op === 'delete') {
+                  var delTx = txDonePromise(tx);
                   await reqToPromise(store.delete(query));
+                  await delTx;
                   return { deleted: 1 };
                 }
                 if (op === 'clear') {
+                  var clrTx = txDonePromise(tx);
                   await reqToPromise(store.clear());
+                  await clrTx;
                   return { deleted: 1 };
                 }
                 if (op === 'cursor') {
-                  return await new Promise(function(resolve, reject) {
+                  var rawEntries = await new Promise(function(resolve, reject) {
                     var entries = [];
                     var cReq = target.openCursor(query, req.direction || 'next');
                     cReq.onsuccess = function() {
@@ -752,11 +1101,21 @@ class WebViewIndexedDbProxy private constructor(
                         entries.push({ key: cur.key, primaryKey: cur.primaryKey, value: cur.value });
                         cur.continue();
                       } else {
-                        resolve({ entries: entries });
+                        resolve(entries);
                       }
                     };
                     cReq.onerror = function() { reject(cReq.error || new Error('cursor failed')); };
                   });
+                  var encEntries = [];
+                  for (var ci = 0; ci < rawEntries.length; ci++) {
+                    var re = rawEntries[ci];
+                    encEntries.push({
+                      key: await scEncodeAsync(re.key),
+                      primaryKey: await scEncodeAsync(re.primaryKey),
+                      value: await scEncodeAsync(re.value)
+                    });
+                  }
+                  return { entries: encEntries };
                 }
                 throw new Error('NotSupportedError: Unsupported indexeddb operation: ' + op);
               }

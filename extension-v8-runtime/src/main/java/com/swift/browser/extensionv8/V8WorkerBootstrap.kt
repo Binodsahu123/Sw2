@@ -2083,215 +2083,21 @@ object V8WorkerBootstrap {
                         };
                     }
 
-                    // FIPS 180-4 SHA-1 / SHA-256 / SHA-384 / SHA-512 + HMAC + WebCrypto SubtleCrypto
-                    function __rotr32(n, bits) { return (n >>> bits) | (n << (32 - bits)); }
-                    function __rotl32(n, bits) { return (n << bits) | (n >>> (32 - bits)); }
-                    function __sha1Bytes(data) {
-                        var len = data.length;
-                        var bitLenHi = Math.floor((len * 8) / 0x100000000);
-                        var bitLenLo = (len * 8) >>> 0;
-                        var padLen = ((len + 9 + 63) & ~63);
-                        var buf = new Uint8Array(padLen);
-                        buf.set(data, 0);
-                        buf[len] = 0x80;
-                        var view = new DataView(buf.buffer);
-                        view.setUint32(padLen - 8, bitLenHi, false);
-                        view.setUint32(padLen - 4, bitLenLo, false);
-                        var h0 = 0x67452301 | 0, h1 = 0xEFCDAB89 | 0, h2 = 0x98BADCFE | 0, h3 = 0x10325476 | 0, h4 = 0xC3D2E1F0 | 0;
-                        var w = new Int32Array(80);
-                        for (var off = 0; off < padLen; off += 64) {
-                            for (var i = 0; i < 16; i++) w[i] = view.getInt32(off + i * 4, false);
-                            for (var j = 16; j < 80; j++) w[j] = __rotl32(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16], 1);
-                            var a = h0, b = h1, c = h2, d = h3, e = h4;
-                            for (var t = 0; t < 80; t++) {
-                                var f, k;
-                                if (t < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999 | 0; }
-                                else if (t < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1 | 0; }
-                                else if (t < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC | 0; }
-                                else { f = b ^ c ^ d; k = 0xCA62C1D6 | 0; }
-                                var temp = (__rotl32(a, 5) + f + e + k + w[t]) | 0;
-                                e = d; d = c; c = __rotl32(b, 30); b = a; a = temp;
-                            }
-                            h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0; h4 = (h4 + e) | 0;
-                        }
-                        var out = new ArrayBuffer(20);
-                        var ov = new DataView(out);
-                        ov.setUint32(0, h0, false); ov.setUint32(4, h1, false); ov.setUint32(8, h2, false);
-                        ov.setUint32(12, h3, false); ov.setUint32(16, h4, false);
-                        return new Uint8Array(out);
-                    }
-                    var __sha256K = new Uint32Array([
-                        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-                        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-                        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-                        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-                        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-                        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-                        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-                        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
-                    ]);
-                    function __sha256Bytes(data) {
-                        var len = data.length;
-                        var bitLenHi = Math.floor((len * 8) / 0x100000000);
-                        var bitLenLo = (len * 8) >>> 0;
-                        var padLen = ((len + 9 + 63) & ~63);
-                        var buf = new Uint8Array(padLen);
-                        buf.set(data, 0);
-                        buf[len] = 0x80;
-                        var view = new DataView(buf.buffer);
-                        view.setUint32(padLen - 8, bitLenHi, false);
-                        view.setUint32(padLen - 4, bitLenLo, false);
-                        var H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
-                        var w = new Uint32Array(64);
-                        for (var off = 0; off < padLen; off += 64) {
-                            for (var i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4, false);
-                            for (var j = 16; j < 64; j++) {
-                                var s0 = __rotr32(w[j - 15], 7) ^ __rotr32(w[j - 15], 18) ^ (w[j - 15] >>> 3);
-                                var s1 = __rotr32(w[j - 2], 17) ^ __rotr32(w[j - 2], 19) ^ (w[j - 2] >>> 10);
-                                w[j] = (w[j - 16] + s0 + w[j - 7] + s1) >>> 0;
-                            }
-                            var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
-                            for (var t = 0; t < 64; t++) {
-                                var S1 = __rotr32(e, 6) ^ __rotr32(e, 11) ^ __rotr32(e, 25);
-                                var ch = (e & f) ^ ((~e) & g);
-                                var temp1 = (h + S1 + ch + __sha256K[t] + w[t]) >>> 0;
-                                var S0 = __rotr32(a, 2) ^ __rotr32(a, 13) ^ __rotr32(a, 22);
-                                var maj = (a & b) ^ (a & c) ^ (b & c);
-                                var temp2 = (S0 + maj) >>> 0;
-                                h = g; g = f; f = e; e = (d + temp1) >>> 0;
-                                d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
-                            }
-                            H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
-                            H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
-                        }
-                        var out = new ArrayBuffer(32);
-                        var ov = new DataView(out);
-                        for (var x = 0; x < 8; x++) ov.setUint32(x * 4, H[x], false);
-                        return new Uint8Array(out);
-                    }
-                    // 64-bit BigInt SHA-512 / SHA-384 (native BigInt supported by V8 14.9)
-                    var __sha512K = null;
-                    function __getSha512K() {
-                        if (__sha512K) return __sha512K;
-                        var hex = [
-                            '428a2f98d728ae22','7137449123ef65cd','b5c0fbcfec4d3b2f','e9b5dba58189dbbc',
-                            '3956c25bf348b538','59f111f1b605d019','923f82a4af194f9b','ab1c5ed5da6d8118',
-                            'd807aa98a3030242','12835b0145706fbe','243185be4ee4b28c','550c7dc3d5ffb4e2',
-                            '72be5d74f27b896f','80deb1fe3b1696b1','9bdc06a725c71235','c19bf174cf692694',
-                            'e49b69c19ef14ad2','efbe4786384f25e3','0fc19dc68b8cd5b5','240ca1cc77ac9c65',
-                            '2de92c6f592b0275','4a7484aa6ea6e483','5cb0a9dcbd41fbd4','76f988da831153b5',
-                            '983e5152ee66dfab','a831c66d2db43210','b00327c898fb213f','bf597fc7beef0ee4',
-                            'c6e00bf33da88fc2','d5a79147930aa725','06ca6351e003826f','142929670a0e6e70',
-                            '27b70a8546d22ffc','2e1b21385c26c926','4d2c6dfc5ac42aed','53380d139d95b3df',
-                            '650a73548baf63de','766a0abb3c77b2a8','81c2c92e47edaee6','92722c851482353b',
-                            'a2bfe8a14cf10364','a81a664bbc423001','c24b8b70d0f89791','c76c51a30654be30',
-                            'd192e819d6ef5218','d69906245565a910','f40e35855771202a','106aa07032bbd1b8',
-                            '19a4c116b8d2d0c8','1e376c085141ab53','2748774cdf8eeb99','34b0bcb5e19b48a8',
-                            '391c0cb3c5c95a63','4ed8aa4ae3418acb','5b9cca4f7763e373','682e6ff3d6b2b8a3',
-                            '748f82ee5defb2fc','78a5636f43172f60','84c87814a1f0ab72','8cc702081a6439ec',
-                            '90befffa23631e28','a4506cebde82bde9','bef9a3f7b2c67915','c67178f2e372532b',
-                            'ca273eceea26619c','d186b8c721c0c207','eada7dd6cde0eb1e','f57d4f7fee6ed178',
-                            '06f067aa72176fba','0a637dc5a2c898a6','113f9804bef90dae','1b710b35131c471b',
-                            '28db77f523047d84','32caab7b40c72493','3c9ebe0a15c9bebc','431d67c49c100d4c',
-                            '4cc5d4becb3e42b6','597f299cfc657e2a','5fcb6fab3ad6faec','6c44198c4a475817'
-                        ];
-                        __sha512K = hex.map(function(h) { return BigInt('0x' + h); });
-                        return __sha512K;
-                    }
-                    function __rotr64(x, n) {
-                        var mask = BigInt('0xffffffffffffffff');
-                        var bn = BigInt(n);
-                        return ((x >> bn) | (x << (BigInt(64) - bn))) & mask;
-                    }
-                    function __sha512Bytes(data, is384) {
-                        var mask = BigInt('0xffffffffffffffff');
-                        var K = __getSha512K();
-                        var len = data.length;
-                        var padLen = ((len + 17 + 127) & ~127);
-                        var buf = new Uint8Array(padLen);
-                        buf.set(data, 0);
-                        buf[len] = 0x80;
-                        var view = new DataView(buf.buffer);
-                        view.setUint32(padLen - 8, Math.floor((len * 8) / 0x100000000), false);
-                        view.setUint32(padLen - 4, (len * 8) >>> 0, false);
-                        var H = is384
-                            ? ['cbbb9d5dc1059ed8','629a292a367cd507','9159015a3070dd17','152fecd8f70e5939','67332667ffc00b31','8eb44a8768581511','db0c2e0d64f98fa7','47b5481dbefa4fa4'].map(function(h){ return BigInt('0x'+h); })
-                            : ['6a09e667f3bcc908','bb67ae8584caa73b','3c6ef372fe94f82b','a54ff53a5f1d36f1','510e527fade682d1','9b05688c2b3e6c1f','1f83d9abfb41bd6b','5be0cd19137e2179'].map(function(h){ return BigInt('0x'+h); });
-                        var w = new Array(80);
-                        for (var off = 0; off < padLen; off += 128) {
-                            for (var i = 0; i < 16; i++) {
-                                var hi = BigInt(view.getUint32(off + i * 8, false));
-                                var lo = BigInt(view.getUint32(off + i * 8 + 4, false));
-                                w[i] = (hi << BigInt(32)) | lo;
-                            }
-                            for (var j = 16; j < 80; j++) {
-                                var x1 = w[j - 15], x2 = w[j - 2];
-                                var s0 = __rotr64(x1, 1) ^ __rotr64(x1, 8) ^ (x1 >> BigInt(7));
-                                var s1 = __rotr64(x2, 19) ^ __rotr64(x2, 61) ^ (x2 >> BigInt(6));
-                                w[j] = (w[j - 16] + s0 + w[j - 7] + s1) & mask;
-                            }
-                            var a=H[0],b=H[1],c=H[2],d=H[3],e=H[4],f=H[5],g=H[6],h=H[7];
-                            for (var t = 0; t < 80; t++) {
-                                var S1 = __rotr64(e, 14) ^ __rotr64(e, 18) ^ __rotr64(e, 41);
-                                var ch = (e & f) ^ ((~e) & g);
-                                var temp1 = (h + S1 + ch + K[t] + w[t]) & mask;
-                                var S0 = __rotr64(a, 28) ^ __rotr64(a, 34) ^ __rotr64(a, 39);
-                                var maj = (a & b) ^ (a & c) ^ (b & c);
-                                var temp2 = (S0 + maj) & mask;
-                                h=g; g=f; f=e; e=(d+temp1)&mask; d=c; c=b; b=a; a=(temp1+temp2)&mask;
-                            }
-                            H[0]=(H[0]+a)&mask; H[1]=(H[1]+b)&mask; H[2]=(H[2]+c)&mask; H[3]=(H[3]+d)&mask;
-                            H[4]=(H[4]+e)&mask; H[5]=(H[5]+f)&mask; H[6]=(H[6]+g)&mask; H[7]=(H[7]+h)&mask;
-                        }
-                        var outWords = is384 ? 6 : 8;
-                        var out = new ArrayBuffer(outWords * 8);
-                        var ov = new DataView(out);
-                        var loMask = BigInt('0xffffffff');
-                        for (var x = 0; x < outWords; x++) {
-                            ov.setUint32(x * 8, Number((H[x] >> BigInt(32)) & loMask), false);
-                            ov.setUint32(x * 8 + 4, Number(H[x] & loMask), false);
-                        }
-                        return new Uint8Array(out);
-                    }
-                    function __hashByName(algName, bytes) {
-                        var name = String((typeof algName === 'string' ? algName : (algName && algName.name)) || '').toUpperCase();
-                        if (name === 'SHA-256') return __sha256Bytes(bytes);
-                        if (name === 'SHA-1') return __sha1Bytes(bytes);
-                        if (name === 'SHA-384') return __sha512Bytes(bytes, true);
-                        if (name === 'SHA-512') return __sha512Bytes(bytes, false);
-                        throw new DOMException('Unrecognized digest algorithm: ' + name, 'NotSupportedError');
-                    }
-                    function __hmacBytes(hashAlg, keyBytes, msgBytes) {
-                        var hName = String((typeof hashAlg === 'string' ? hashAlg : (hashAlg && hashAlg.name)) || 'SHA-256').toUpperCase();
-                        var blockSize = (hName === 'SHA-384' || hName === 'SHA-512') ? 128 : 64;
-                        var k = keyBytes;
-                        if (k.length > blockSize) k = __hashByName(hName, k);
-                        var ipad = new Uint8Array(blockSize);
-                        var opad = new Uint8Array(blockSize);
-                        for (var i = 0; i < blockSize; i++) {
-                            var kb = i < k.length ? k[i] : 0;
-                            ipad[i] = kb ^ 0x36;
-                            opad[i] = kb ^ 0x5c;
-                        }
-                        var inner = new Uint8Array(blockSize + msgBytes.length);
-                        inner.set(ipad, 0);
-                        inner.set(msgBytes, blockSize);
-                        var innerHash = __hashByName(hName, inner);
-                        var outer = new Uint8Array(blockSize + innerHash.length);
-                        outer.set(opad, 0);
-                        outer.set(innerHash, blockSize);
-                        return __hashByName(hName, outer);
-                    }
-
                     if (typeof global.crypto === 'undefined') {
                         global.crypto = {};
                     }
-                    if (typeof global.crypto.getRandomValues !== 'function') {
+                    if (typeof global.crypto.getRandomValues !== 'function' || typeof __orionNativeCryptoRandom === 'function') {
                         global.crypto.getRandomValues = function(typedArray) {
+                            if (typeof __orionNativeCryptoRandom === 'function') {
+                                return __orionNativeCryptoRandom(typedArray);
+                            }
                             if (!typedArray || !ArrayBuffer.isView(typedArray)) {
                                 throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': parameter 1 is not of type 'ArrayBufferView'.");
                             }
                             var bytes = new Uint8Array(typedArray.buffer, typedArray.byteOffset, typedArray.byteLength);
+                            if (bytes.byteLength > 65536) {
+                                throw new global.DOMException("QuotaExceededError: ArrayBufferView byteLength exceeds 65536", "QuotaExceededError");
+                            }
                             for (var i = 0; i < bytes.length; i++) {
                                 bytes[i] = Math.floor(Math.random() * 256);
                             }
@@ -2464,14 +2270,247 @@ object V8WorkerBootstrap {
                         };
                     }
 
+                    var __scTypedArrays = {
+                        Int8Array: Int8Array,
+                        Uint8Array: Uint8Array,
+                        Uint8ClampedArray: Uint8ClampedArray,
+                        Int16Array: Int16Array,
+                        Uint16Array: Uint16Array,
+                        Int32Array: Int32Array,
+                        Uint32Array: Uint32Array,
+                        Float32Array: Float32Array,
+                        Float64Array: Float64Array
+                    };
+                    if (typeof BigInt64Array === 'function') __scTypedArrays.BigInt64Array = BigInt64Array;
+                    if (typeof BigUint64Array === 'function') __scTypedArrays.BigUint64Array = BigUint64Array;
+
+                    function __orionScEncode(root) {
+                        var counts = new Map();
+                        var stack = [root];
+                        while (stack.length > 0) {
+                            var cur = stack.pop();
+                            if (cur === null || typeof cur !== 'object') continue;
+                            var c = counts.get(cur) || 0;
+                            counts.set(cur, c + 1);
+                            if (c > 0) continue;
+                            if (cur instanceof Map) {
+                                cur.forEach(function(v, k) { stack.push(k); stack.push(v); });
+                            } else if (cur instanceof Set) {
+                                cur.forEach(function(v) { stack.push(v); });
+                            } else if (Array.isArray(cur)) {
+                                for (var i = 0; i < cur.length; i++) if (i in cur) stack.push(cur[i]);
+                            } else if (!(cur instanceof Date || cur instanceof RegExp || cur instanceof ArrayBuffer ||
+                                         ArrayBuffer.isView(cur) || (typeof global.Blob === 'function' && cur instanceof global.Blob) ||
+                                         cur instanceof Error)) {
+                                var ks = Object.keys(cur);
+                                for (var j = 0; j < ks.length; j++) stack.push(cur[ks[j]]);
+                            }
+                        }
+                        var ids = new Map();
+                        var nextId = 1;
+                        function enc(val) {
+                            if (val === undefined) return { __orionScType: 'Undef' };
+                            if (typeof val === 'number') {
+                                if (Number.isNaN(val)) return { __orionScType: 'Num', v: 'NaN' };
+                                if (val === Infinity) return { __orionScType: 'Num', v: 'Inf' };
+                                if (val === -Infinity) return { __orionScType: 'Num', v: '-Inf' };
+                                if (Object.is(val, -0)) return { __orionScType: 'Num', v: '-0' };
+                                return val;
+                            }
+                            if (typeof val === 'bigint') return { __orionScType: 'BigInt', v: val.toString() };
+                            if (typeof val === 'function' || typeof val === 'symbol') {
+                                throw new global.DOMException('DataCloneError: Value could not be cloned', 'DataCloneError');
+                            }
+                            if (val === null || typeof val !== 'object') return val;
+
+                            var shared = (counts.get(val) || 0) > 1;
+                            if (shared && ids.has(val)) return { __orionScType: 'Ref', id: ids.get(val) };
+                            var id = shared ? (nextId++) : undefined;
+                            if (shared) ids.set(val, id);
+
+                            if (val instanceof Date) {
+                                var dObj = { __orionScType: 'Date', t: val.getTime() };
+                                if (id !== undefined) dObj.id = id;
+                                return dObj;
+                            }
+                            if (val instanceof RegExp) {
+                                var rObj = { __orionScType: 'RegExp', s: val.source, f: val.flags };
+                                if (id !== undefined) rObj.id = id;
+                                return rObj;
+                            }
+                            if (val instanceof ArrayBuffer) {
+                                var abObj = { __orionScType: 'ArrayBuffer', b64: __uint8ToBase64(new Uint8Array(val)) };
+                                if (id !== undefined) abObj.id = id;
+                                return abObj;
+                            }
+                            if (ArrayBuffer.isView(val)) {
+                                var u8 = new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+                                var kind = (val instanceof DataView) ? 'DataView' : ((val.constructor && val.constructor.name) || 'Uint8Array');
+                                var taObj = { __orionScType: 'TypedArray', kind: kind, b64: __uint8ToBase64(u8) };
+                                if (id !== undefined) taObj.id = id;
+                                return taObj;
+                            }
+                            if (typeof global.Blob === 'function' && val instanceof global.Blob) {
+                                var bObj = { __orionScType: 'Blob', type: val.type || '', b64: __uint8ToBase64(val._bytes || new Uint8Array(0)) };
+                                if (id !== undefined) bObj.id = id;
+                                return bObj;
+                            }
+                            if (val instanceof Error) {
+                                var eObj = { __orionScType: 'Error', name: val.name || 'Error', message: val.message || '', stack: val.stack || '' };
+                                if (id !== undefined) eObj.id = id;
+                                return eObj;
+                            }
+                            if (val instanceof Map) {
+                                var mEntries = [];
+                                val.forEach(function(v, k) { mEntries.push([enc(k), enc(v)]); });
+                                var mObj = { __orionScType: 'Map', entries: mEntries };
+                                if (id !== undefined) mObj.id = id;
+                                return mObj;
+                            }
+                            if (val instanceof Set) {
+                                var sVals = [];
+                                val.forEach(function(v) { sVals.push(enc(v)); });
+                                var sObj = { __orionScType: 'Set', values: sVals };
+                                if (id !== undefined) sObj.id = id;
+                                return sObj;
+                            }
+                            if (Array.isArray(val)) {
+                                var sparse = shared;
+                                if (!sparse) {
+                                    for (var ai = 0; ai < val.length; ai++) {
+                                        if (!(ai in val)) { sparse = true; break; }
+                                    }
+                                }
+                                if (!sparse) {
+                                    var plainArr = new Array(val.length);
+                                    for (var pi = 0; pi < val.length; pi++) plainArr[pi] = enc(val[pi]);
+                                    return plainArr;
+                                }
+                                var aEntries = [];
+                                Object.keys(val).forEach(function(k) { aEntries.push([k, enc(val[k])]); });
+                                var aObj = { __orionScType: 'Array', len: val.length, entries: aEntries };
+                                if (id !== undefined) aObj.id = id;
+                                return aObj;
+                            }
+                            var keys = Object.keys(val);
+                            if (shared || Object.prototype.hasOwnProperty.call(val, '__orionScType')) {
+                                var oEntries = [];
+                                for (var ok = 0; ok < keys.length; ok++) oEntries.push([keys[ok], enc(val[keys[ok]])]);
+                                var wObj = { __orionScType: shared ? 'Obj' : 'EscapedObject', entries: oEntries };
+                                if (id !== undefined) wObj.id = id;
+                                return wObj;
+                            }
+                            var plainObj = {};
+                            for (var pk = 0; pk < keys.length; pk++) {
+                                plainObj[keys[pk]] = enc(val[keys[pk]]);
+                            }
+                            return plainObj;
+                        }
+                        return enc(root);
+                    }
+
+                    function __orionScDecode(wire) {
+                        var table = Object.create(null);
+                        function dec(node) {
+                            if (node === null || typeof node !== 'object') return node;
+                            if (Array.isArray(node)) {
+                                var arr = new Array(node.length);
+                                for (var i = 0; i < node.length; i++) arr[i] = dec(node[i]);
+                                return arr;
+                            }
+                            var tag = node.__orionScType;
+                            if (typeof tag !== 'string') {
+                                var out = {};
+                                var keys = Object.keys(node);
+                                for (var k = 0; k < keys.length; k++) out[keys[k]] = dec(node[keys[k]]);
+                                return out;
+                            }
+                            if (tag === 'Undef') return undefined;
+                            if (tag === 'Ref') return table[node.id];
+                            if (tag === 'Num') {
+                                if (node.v === 'NaN') return NaN;
+                                if (node.v === 'Inf') return Infinity;
+                                if (node.v === '-Inf') return -Infinity;
+                                if (node.v === '-0') return -0;
+                                return Number(node.v);
+                            }
+                            if (tag === 'BigInt') return BigInt(node.v);
+                            if (tag === 'Date') {
+                                var d = new Date(node.t);
+                                if (node.id !== undefined) table[node.id] = d;
+                                return d;
+                            }
+                            if (tag === 'RegExp') {
+                                var re = new RegExp(node.s, node.f || '');
+                                if (node.id !== undefined) table[node.id] = re;
+                                return re;
+                            }
+                            if (tag === 'ArrayBuffer') {
+                                var ab = __base64ToUint8(node.b64).buffer;
+                                if (node.id !== undefined) table[node.id] = ab;
+                                return ab;
+                            }
+                            if (tag === 'TypedArray') {
+                                var u8 = __base64ToUint8(node.b64);
+                                var viewOut;
+                                if (node.kind === 'DataView') {
+                                    viewOut = new DataView(u8.buffer);
+                                } else {
+                                    var Ctor = __scTypedArrays[node.kind] || Uint8Array;
+                                    viewOut = new Ctor(u8.buffer);
+                                }
+                                if (node.id !== undefined) table[node.id] = viewOut;
+                                return viewOut;
+                            }
+                            if (tag === 'Blob') {
+                                var bytes = __base64ToUint8(node.b64);
+                                var blobOut = new global.Blob([bytes], { type: node.type || '' });
+                                if (node.id !== undefined) table[node.id] = blobOut;
+                                return blobOut;
+                            }
+                            if (tag === 'Error') {
+                                var ErrCtor = (typeof global[node.name] === 'function') ? global[node.name] : Error;
+                                var errOut = new ErrCtor(node.message || '');
+                                if (node.stack) errOut.stack = node.stack;
+                                if (node.id !== undefined) table[node.id] = errOut;
+                                return errOut;
+                            }
+                            if (tag === 'Map') {
+                                var mOut = new Map();
+                                if (node.id !== undefined) table[node.id] = mOut;
+                                var me = node.entries || [];
+                                for (var mi = 0; mi < me.length; mi++) mOut.set(dec(me[mi][0]), dec(me[mi][1]));
+                                return mOut;
+                            }
+                            if (tag === 'Set') {
+                                var sOut = new Set();
+                                if (node.id !== undefined) table[node.id] = sOut;
+                                var sv = node.values || [];
+                                for (var si = 0; si < sv.length; si++) sOut.add(dec(sv[si]));
+                                return sOut;
+                            }
+                            if (tag === 'Array') {
+                                var aOut = new Array(Number(node.len || 0));
+                                if (node.id !== undefined) table[node.id] = aOut;
+                                var ae = node.entries || [];
+                                for (var ai = 0; ai < ae.length; ai++) aOut[ae[ai][0]] = dec(ae[ai][1]);
+                                return aOut;
+                            }
+                            if (tag === 'Obj' || tag === 'EscapedObject') {
+                                var oOut = {};
+                                if (node.id !== undefined) table[node.id] = oOut;
+                                var oe = node.entries || [];
+                                for (var oi = 0; oi < oe.length; oi++) oOut[oe[oi][0]] = dec(oe[oi][1]);
+                                return oOut;
+                            }
+                            return node;
+                        }
+                        return dec(wire);
+                    }
+
                     if (typeof global.structuredClone === 'undefined') {
                         global.structuredClone = function(val) {
-                            if (val === undefined || val === null || typeof val !== 'object') return val;
-                            if (val instanceof Date) return new Date(val.getTime());
-                            if (val instanceof RegExp) return new RegExp(val.source, val.flags);
-                            if (val instanceof ArrayBuffer) return val.slice(0);
-                            if (ArrayBuffer.isView(val)) return new val.constructor(val.buffer.slice(val.byteOffset, val.byteOffset + val.byteLength));
-                            return JSON.parse(JSON.stringify(val));
+                            return __orionScDecode(__orionScEncode(val));
                         };
                     }
                     if (typeof global.AbortController === 'undefined') {
@@ -4225,13 +4264,13 @@ object V8WorkerBootstrap {
                             if (query && query._isIdbKeyRange) {
                                 return {
                                     type: 'range',
-                                    lower: query.lower !== undefined ? query.lower : null,
-                                    upper: query.upper !== undefined ? query.upper : null,
+                                    lower: query.lower !== undefined ? __orionScEncode(query.lower) : null,
+                                    upper: query.upper !== undefined ? __orionScEncode(query.upper) : null,
                                     lowerOpen: !!query.lowerOpen,
                                     upperOpen: !!query.upperOpen
                                 };
                             }
-                            return { type: 'key', key: query };
+                            return { type: 'key', key: __orionScEncode(query) };
                         }
                         function __idbToDomError(err) {
                             var msg = (err && err.message) ? String(err.message) : String(err || 'UnknownError');
@@ -4256,19 +4295,43 @@ object V8WorkerBootstrap {
                             }
                         };
                         function __idbTxReq(tx, execPromiseFn) {
+                            if (tx && (tx._completed || tx._aborted)) {
+                                throw new global.DOMException('The transaction has already finished.', 'TransactionInactiveError');
+                            }
                             var req = new global.IDBRequest();
                             req.transaction = tx || null;
+                            if (tx) tx._pendingOps++;
                             var run = function() {
+                                if (tx && tx._aborted) {
+                                    var abortErr = new global.DOMException('The transaction was aborted.', 'AbortError');
+                                    req.error = abortErr;
+                                    req.readyState = 'done';
+                                    req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
+                                    tx._opDone();
+                                    return Promise.resolve();
+                                }
                                 return Promise.resolve().then(execPromiseFn).then(function(val) {
                                     req.result = val;
                                     req.readyState = 'done';
-                                    req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
+                                    if (tx) tx._inDispatch++;
+                                    try {
+                                        req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
+                                    } finally {
+                                        if (tx) { tx._inDispatch--; tx._opDone(); }
+                                    }
                                 }).catch(function(err) {
                                     var domErr = __idbToDomError(err);
                                     req.error = domErr;
                                     req.readyState = 'done';
-                                    req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
-                                    if (tx) tx._hadError = domErr;
+                                    if (tx) {
+                                        tx._hadError = domErr;
+                                        tx._inDispatch++;
+                                    }
+                                    try {
+                                        req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
+                                    } finally {
+                                        if (tx) { tx._inDispatch--; tx._opDone(); }
+                                    }
                                 });
                             };
                             if (tx && typeof tx._enqueue === 'function') {
@@ -4279,32 +4342,56 @@ object V8WorkerBootstrap {
                             return req;
                         }
                         function __idbCursorReq(tx, dbName, storeName, indexName, query, direction, withValue) {
+                            if (tx && (tx._completed || tx._aborted)) {
+                                throw new global.DOMException('The transaction has already finished.', 'TransactionInactiveError');
+                            }
                             var req = new global.IDBRequest();
                             req.transaction = tx || null;
+                            if (tx) tx._pendingOps++;
                             var entries = null;
                             var idx = 0;
                             function emit() {
                                 if (idx >= entries.length) {
                                     req.result = null;
-                                } else {
-                                    var rec = entries[idx];
-                                    var cur = Object.create(withValue ? global.IDBCursorWithValue.prototype : global.IDBCursor.prototype);
-                                    cur.key = rec.key;
-                                    cur.primaryKey = rec.primaryKey;
-                                    cur.direction = direction || 'next';
-                                    if (withValue) cur.value = global.structuredClone(rec.value);
-                                    cur.continue = function() {
-                                        idx++;
-                                        Promise.resolve().then(emit);
-                                    };
-                                    cur.advance = function(n) {
-                                        idx += Math.max(1, Number(n) || 1);
-                                        Promise.resolve().then(emit);
-                                    };
-                                    req.result = cur;
+                                    req.readyState = 'done';
+                                    if (tx) tx._inDispatch++;
+                                    try {
+                                        req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
+                                    } finally {
+                                        if (tx) { tx._inDispatch--; tx._opDone(); }
+                                    }
+                                    return;
                                 }
+                                var rec = entries[idx];
+                                var cur = Object.create(withValue ? global.IDBCursorWithValue.prototype : global.IDBCursor.prototype);
+                                cur.key = __orionScDecode(rec.key);
+                                cur.primaryKey = __orionScDecode(rec.primaryKey);
+                                cur.direction = direction || 'next';
+                                if (withValue) cur.value = __orionScDecode(rec.value);
+                                var continued = false;
+                                cur.continue = function() {
+                                    continued = true;
+                                    idx++;
+                                    Promise.resolve().then(emit);
+                                };
+                                cur.advance = function(n) {
+                                    continued = true;
+                                    idx += Math.max(1, Number(n) || 1);
+                                    Promise.resolve().then(emit);
+                                };
+                                req.result = cur;
                                 req.readyState = 'done';
-                                req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
+                                if (tx) tx._inDispatch++;
+                                try {
+                                    req.dispatchEvent({ type: 'success', target: req, currentTarget: req });
+                                } finally {
+                                    if (tx) {
+                                        tx._inDispatch--;
+                                        if (!continued) {
+                                            tx._opDone();
+                                        }
+                                    }
+                                }
                             }
                             var run = function() {
                                 var payload = {
@@ -4321,8 +4408,15 @@ object V8WorkerBootstrap {
                                     var domErr = __idbToDomError(err);
                                     req.error = domErr;
                                     req.readyState = 'done';
-                                    req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
-                                    if (tx) tx._hadError = domErr;
+                                    if (tx) {
+                                        tx._hadError = domErr;
+                                        tx._inDispatch++;
+                                    }
+                                    try {
+                                        req.dispatchEvent({ type: 'error', target: req, currentTarget: req });
+                                    } finally {
+                                        if (tx) { tx._inDispatch--; tx._opDone(); }
+                                    }
                                 });
                             };
                             if (tx && typeof tx._enqueue === 'function') {
@@ -4344,7 +4438,7 @@ object V8WorkerBootstrap {
                                         return __callHost('indexeddb.get', [{
                                             dbName: dbName, storeName: storeMeta.name, indexName: idxMeta.name,
                                             query: __idbSerializeQuery(key)
-                                        }]).then(function(res) { return res && res.found ? res.value : undefined; });
+                                        }]).then(function(res) { return (res && res.found) ? __orionScDecode(res.value) : undefined; });
                                     });
                                 };
                                 idxObj.getKey = function(key) {
@@ -4352,21 +4446,27 @@ object V8WorkerBootstrap {
                                         return __callHost('indexeddb.getKey', [{
                                             dbName: dbName, storeName: storeMeta.name, indexName: idxMeta.name,
                                             query: __idbSerializeQuery(key)
-                                        }]).then(function(res) { return res && res.found ? res.primaryKey : undefined; });
+                                        }]).then(function(res) { return (res && res.found) ? __orionScDecode(res.primaryKey) : undefined; });
                                     });
                                 };
                                 idxObj.getAll = function(query, count) {
                                     return __idbTxReq(tx, function() {
                                         var p = { dbName: dbName, storeName: storeMeta.name, indexName: idxMeta.name, query: __idbSerializeQuery(query) };
                                         if (count !== undefined && count !== null) p.count = Number(count);
-                                        return __callHost('indexeddb.getAll', [p]).then(function(res) { return (res && res.items) || []; });
+                                        return __callHost('indexeddb.getAll', [p]).then(function(res) {
+                                            var raw = res && res.items;
+                                            return raw ? __orionScDecode(raw) : [];
+                                        });
                                     });
                                 };
                                 idxObj.getAllKeys = function(query, count) {
                                     return __idbTxReq(tx, function() {
                                         var p = { dbName: dbName, storeName: storeMeta.name, indexName: idxMeta.name, query: __idbSerializeQuery(query) };
                                         if (count !== undefined && count !== null) p.count = Number(count);
-                                        return __callHost('indexeddb.getAllKeys', [p]).then(function(res) { return (res && res.items) || []; });
+                                        return __callHost('indexeddb.getAllKeys', [p]).then(function(res) {
+                                            var raw = res && res.items;
+                                            return raw ? __orionScDecode(raw) : [];
+                                        });
                                     });
                                 };
                                 idxObj.count = function(query) {
@@ -4439,27 +4539,37 @@ object V8WorkerBootstrap {
                                     return wrapIndex(def);
                                 },
                                 put: function(value, explicitKey) {
+                                    if (tx && tx.mode === 'readonly') {
+                                        throw new global.DOMException('The operation failed because the requested database object could not be found in this readonly transaction.', 'ReadOnlyError');
+                                    }
+                                    var encodedVal = __orionScEncode(value);
+                                    var encodedKey = explicitKey !== undefined ? __orionScEncode(explicitKey) : undefined;
                                     return __idbTxReq(tx, function() {
                                         var p = {
                                             dbName: dbName,
                                             storeName: storeMeta.name,
-                                            value: global.structuredClone(value),
+                                            value: encodedVal,
                                             hasExplicitKey: explicitKey !== undefined
                                         };
-                                        if (explicitKey !== undefined) p.key = explicitKey;
-                                        return __callHost('indexeddb.put', [p]).then(function(res) { return res ? res.key : undefined; });
+                                        if (explicitKey !== undefined) p.key = encodedKey;
+                                        return __callHost('indexeddb.put', [p]).then(function(res) { return res ? __orionScDecode(res.key) : undefined; });
                                     });
                                 },
                                 add: function(value, explicitKey) {
+                                    if (tx && tx.mode === 'readonly') {
+                                        throw new global.DOMException('The operation failed because the requested database object could not be found in this readonly transaction.', 'ReadOnlyError');
+                                    }
+                                    var encodedVal = __orionScEncode(value);
+                                    var encodedKey = explicitKey !== undefined ? __orionScEncode(explicitKey) : undefined;
                                     return __idbTxReq(tx, function() {
                                         var p = {
                                             dbName: dbName,
                                             storeName: storeMeta.name,
-                                            value: global.structuredClone(value),
+                                            value: encodedVal,
                                             hasExplicitKey: explicitKey !== undefined
                                         };
-                                        if (explicitKey !== undefined) p.key = explicitKey;
-                                        return __callHost('indexeddb.add', [p]).then(function(res) { return res ? res.key : undefined; });
+                                        if (explicitKey !== undefined) p.key = encodedKey;
+                                        return __callHost('indexeddb.add', [p]).then(function(res) { return res ? __orionScDecode(res.key) : undefined; });
                                     });
                                 },
                                 get: function(key) {
@@ -4467,7 +4577,7 @@ object V8WorkerBootstrap {
                                         return __callHost('indexeddb.get', [{
                                             dbName: dbName, storeName: storeMeta.name,
                                             query: __idbSerializeQuery(key)
-                                        }]).then(function(res) { return res && res.found ? res.value : undefined; });
+                                        }]).then(function(res) { return (res && res.found) ? __orionScDecode(res.value) : undefined; });
                                     });
                                 },
                                 getKey: function(key) {
@@ -4475,21 +4585,27 @@ object V8WorkerBootstrap {
                                         return __callHost('indexeddb.getKey', [{
                                             dbName: dbName, storeName: storeMeta.name,
                                             query: __idbSerializeQuery(key)
-                                        }]).then(function(res) { return res && res.found ? res.primaryKey : undefined; });
+                                        }]).then(function(res) { return (res && res.found) ? __orionScDecode(res.primaryKey) : undefined; });
                                     });
                                 },
                                 getAll: function(query, count) {
                                     return __idbTxReq(tx, function() {
                                         var p = { dbName: dbName, storeName: storeMeta.name, query: __idbSerializeQuery(query) };
                                         if (count !== undefined && count !== null) p.count = Number(count);
-                                        return __callHost('indexeddb.getAll', [p]).then(function(res) { return (res && res.items) || []; });
+                                        return __callHost('indexeddb.getAll', [p]).then(function(res) {
+                                            var raw = res && res.items;
+                                            return raw ? __orionScDecode(raw) : [];
+                                        });
                                     });
                                 },
                                 getAllKeys: function(query, count) {
                                     return __idbTxReq(tx, function() {
                                         var p = { dbName: dbName, storeName: storeMeta.name, query: __idbSerializeQuery(query) };
                                         if (count !== undefined && count !== null) p.count = Number(count);
-                                        return __callHost('indexeddb.getAllKeys', [p]).then(function(res) { return (res && res.items) || []; });
+                                        return __callHost('indexeddb.getAllKeys', [p]).then(function(res) {
+                                            var raw = res && res.items;
+                                            return raw ? __orionScDecode(raw) : [];
+                                        });
                                     });
                                 },
                                 count: function(query) {
@@ -4600,7 +4716,33 @@ object V8WorkerBootstrap {
                                         tx.error = null;
                                         tx._hadError = null;
                                         tx._queue = Promise.resolve();
+                                        tx._pendingOps = 0;
+                                        tx._inDispatch = 0;
                                         tx._completed = false;
+                                        tx._aborted = false;
+                                        tx._finishScheduled = false;
+                                        tx._scheduleFinish = function() {
+                                            if (tx.mode === 'versionchange' || tx._completed || tx._aborted || tx._finishScheduled) return;
+                                            tx._finishScheduled = true;
+                                            global.setTimeout(function() {
+                                                tx._finishScheduled = false;
+                                                if (tx._completed || tx._aborted) return;
+                                                if (tx._pendingOps > 0 || tx._inDispatch > 0) return;
+                                                tx._completed = true;
+                                                if (tx._hadError) {
+                                                    tx.error = tx._hadError;
+                                                    tx.dispatchEvent({ type: 'error', target: tx, currentTarget: tx });
+                                                } else {
+                                                    tx.dispatchEvent({ type: 'complete', target: tx, currentTarget: tx });
+                                                }
+                                            }, 0);
+                                        };
+                                        tx._opDone = function() {
+                                            if (tx._pendingOps > 0) tx._pendingOps--;
+                                            if (tx._pendingOps === 0 && tx._inDispatch === 0) {
+                                                tx._scheduleFinish();
+                                            }
+                                        };
                                         tx._enqueue = function(fn) {
                                             tx._queue = tx._queue.then(fn, fn);
                                             return tx._queue;
@@ -4608,30 +4750,26 @@ object V8WorkerBootstrap {
                                         tx.oncomplete = null;
                                         tx.onerror = null;
                                         tx.onabort = null;
+                                        tx.commit = function() {
+                                            tx._scheduleFinish();
+                                        };
                                         tx.abort = function() {
+                                            if (tx._completed || tx._aborted) return;
+                                            tx._aborted = true;
                                             tx._completed = true;
+                                            if (!tx.error) tx.error = new global.DOMException('The transaction was aborted.', 'AbortError');
                                             tx.dispatchEvent({ type: 'abort', target: tx, currentTarget: tx });
                                         };
                                         tx.objectStore = function(sName) {
+                                            if (tx._completed || tx._aborted) {
+                                                throw new global.DOMException('The transaction has already finished.', 'InvalidStateError');
+                                            }
                                             var def = storesMap[String(sName)];
                                             if (!def) throw new global.DOMException('ObjectStore not found: ' + sName, 'NotFoundError');
                                             return __makeStoreWrapper(dbName, def, tx);
                                         };
-                                        tx._finish = function() {
-                                            global.setTimeout(function() {
-                                                tx._queue.then(function() {
-                                                    if (tx._completed) return;
-                                                    tx._completed = true;
-                                                    if (tx._hadError) {
-                                                        tx.error = tx._hadError;
-                                                        tx.dispatchEvent({ type: 'error', target: tx, currentTarget: tx });
-                                                    } else {
-                                                        tx.dispatchEvent({ type: 'complete', target: tx, currentTarget: tx });
-                                                    }
-                                                });
-                                            }, 0);
-                                        };
-                                        if (tx.mode !== 'versionchange') tx._finish();
+                                        tx._finish = tx._scheduleFinish;
+                                        if (tx.mode !== 'versionchange') tx._scheduleFinish();
                                         return tx;
                                     };
                                     dbObj.createObjectStore = function(sName, opts) {

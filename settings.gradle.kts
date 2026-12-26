@@ -46,7 +46,7 @@ include(
   ":extension-v8-runtime",
   ":history-engine",
   ":image-engine",
-  ":kiwi-extension-engine",
+  // ":kiwi-extension-engine", // Temporarily deactivated per user request; core extensions use :extension-engine + :extension-v8-runtime
   ":network-core",
   ":network-stats-engine",
   ":news-engine",

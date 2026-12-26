@@ -49,6 +49,19 @@ class V8IpcAndTimeoutRegressionTest {
     }
 
     @Test
+    fun largeBundlePayloadRoundTripsCleanly() {
+        val context = RuntimeEnvironment.getApplication()
+        val largeBody = "B".repeat(130 * 1024)
+        val raw = "{\"args\":[{\"value\":\"$largeBody\"}]}"
+        val enc = V8IpcPayloadCodec.encodeToBundle(context, raw, "unit_bundle")
+        assertTrue(enc.mode == "shm" || enc.mode == "file")
+        assertEquals(raw.length, enc.payloadChars)
+        val (decoded, mode) = V8IpcPayloadCodec.decodeFromBundle(context, enc.bundle)
+        assertEquals(enc.mode, mode)
+        assertEquals(raw, decoded)
+    }
+
+    @Test
     fun decodeRejectsPathOutsideIpcCacheDir() {
         val context = RuntimeEnvironment.getApplication()
         val externalFile = File(context.cacheDir, "outside_ipc_${System.nanoTime()}.txt")

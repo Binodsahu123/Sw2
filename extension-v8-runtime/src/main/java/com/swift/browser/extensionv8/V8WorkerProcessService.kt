@@ -83,21 +83,29 @@ class V8WorkerProcessService : Service() {
                     manager.resolveHostCall(extensionId, generationId, requestId, "", "HOST_API_CALLBACK_UNAVAILABLE: $apiName")
                 } else {
                     runCatching {
-                        val encoded = V8IpcPayloadCodec.encode(applicationContext, payloadJson, "host_req")
                         val ipcStartNs = System.nanoTime()
-                        cb.onHostApiCall(
-                            extensionId,
-                            generationId,
-                            apiName,
-                            requestId,
-                            encoded.value,
-                            encoded.isFilePath
-                        )
-                        val ipcMs = (System.nanoTime() - ipcStartNs) / 1_000_000L
-                        if (encoded.isFilePath || encoded.encodeMs >= 50L || ipcMs >= 150L ||
-                            apiName.startsWith("indexeddb.") || apiName == "runtime.fetch") {
-                            val msg = "HOST_REQ_IPC ext=$extensionId gen=$generationId api=$apiName req=$requestId chars=${encoded.payloadChars} file=${encoded.isFilePath} encodeMs=${encoded.encodeMs} ipcMs=$ipcMs"
-                            if (encoded.encodeMs >= 100L || ipcMs >= 250L) Log.w(TAG, msg) else Log.d(TAG, msg)
+                        val useBundle = payloadJson.length > V8IpcPayloadCodec.INLINE_THRESHOLD_CHARS
+                        if (useBundle) {
+                            val enc = V8IpcPayloadCodec.encodeToBundle(applicationContext, payloadJson, "host_req")
+                            val txStartNs = System.nanoTime()
+                            try {
+                                cb.onHostApiCallBundle(extensionId, generationId, apiName, requestId, enc.bundle)
+                            } finally {
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                                    @Suppress("DEPRECATION")
+                                    runCatching { enc.bundle.getParcelable<android.os.SharedMemory>("shm")?.close() }
+                                }
+                            }
+                            val ipcMs = (System.nanoTime() - txStartNs) / 1_000_000L
+                            val msg = "HOST_REQ_IPC ext=$extensionId gen=$generationId api=$apiName req=$requestId chars=${enc.payloadChars} mode=${enc.mode} encodeMs=${enc.encodeMs} ipcMs=$ipcMs"
+                            if (enc.encodeMs >= 100L || ipcMs >= 250L) Log.w(TAG, msg) else Log.d(TAG, msg)
+                        } else {
+                            cb.onHostApiCall(extensionId, generationId, apiName, requestId, payloadJson, false)
+                            val ipcMs = (System.nanoTime() - ipcStartNs) / 1_000_000L
+                            if (ipcMs >= 150L || apiName.startsWith("indexeddb.") || apiName == "runtime.fetch") {
+                                val msg = "HOST_REQ_IPC ext=$extensionId gen=$generationId api=$apiName req=$requestId chars=${payloadJson.length} mode=inline ipcMs=$ipcMs"
+                                if (ipcMs >= 250L) Log.w(TAG, msg) else Log.d(TAG, msg)
+                            }
                         }
                     }.onFailure { err ->
                         val reason = "HOST_API_FORWARD_FAILED: $apiName: ${err.message ?: err.javaClass.simpleName}"
@@ -297,42 +305,17 @@ class V8WorkerProcessService : Service() {
             }
         }
 
-        override fun resolveHostCall(
+        private fun dispatchResolvedHostResult(
             extensionId: String,
             generationId: Int,
             requestId: String,
-            resultOrPath: String,
-            isFilePath: Boolean,
-            errorMsg: String
+            resultJson: String,
+            errorMsg: String,
+            mode: String,
+            decodeMs: Long
         ) {
-            val decodeStartNs = System.nanoTime()
-            val resultJson = try {
-                V8IpcPayloadCodec.decode(applicationContext, resultOrPath, isFilePath)
-            } catch (err: Throwable) {
-                val reason = "HOST_RESPONSE_PAYLOAD_DECODE_FAILED: ${err.message ?: err.javaClass.simpleName}"
-                Log.e(TAG, "$reason extension=$extensionId generation=$generationId request=$requestId", err)
-                workerManager.resolveHostCall(
-                    extensionId = extensionId,
-                    generationId = generationId,
-                    requestId = requestId,
-                    resultJson = "",
-                    errorMsg = reason
-                ) { delivered ->
-                    runCatching {
-                        hostCallback?.onHostCallResolved(
-                            extensionId,
-                            generationId,
-                            requestId,
-                            delivered,
-                            if (delivered) "" else reason
-                        )
-                    }
-                }
-                return
-            }
-            val decodeMs = (System.nanoTime() - decodeStartNs) / 1_000_000L
-            if (isFilePath || decodeMs >= 100L) {
-                val msg = "HOST_RES_DECODE ext=$extensionId gen=$generationId req=$requestId chars=${resultJson.length} file=$isFilePath decodeMs=$decodeMs"
+            if (mode != "inline" || decodeMs >= 100L) {
+                val msg = "HOST_RES_DECODE ext=$extensionId gen=$generationId req=$requestId chars=${resultJson.length} mode=$mode decodeMs=$decodeMs"
                 if (decodeMs >= 100L) Log.w(TAG, msg) else Log.d(TAG, msg)
             }
             workerManager.resolveHostCall(
@@ -355,6 +338,86 @@ class V8WorkerProcessService : Service() {
                     )
                 }
             }
+        }
+
+        private fun failHostDecode(
+            extensionId: String,
+            generationId: Int,
+            requestId: String,
+            err: Throwable
+        ) {
+            val reason = "HOST_RESPONSE_PAYLOAD_DECODE_FAILED: ${err.message ?: err.javaClass.simpleName}"
+            Log.e(TAG, "$reason extension=$extensionId generation=$generationId request=$requestId", err)
+            workerManager.resolveHostCall(
+                extensionId = extensionId,
+                generationId = generationId,
+                requestId = requestId,
+                resultJson = "",
+                errorMsg = reason
+            ) { delivered ->
+                runCatching {
+                    hostCallback?.onHostCallResolved(
+                        extensionId,
+                        generationId,
+                        requestId,
+                        delivered,
+                        if (delivered) "" else reason
+                    )
+                }
+            }
+        }
+
+        override fun resolveHostCall(
+            extensionId: String,
+            generationId: Int,
+            requestId: String,
+            resultOrPath: String,
+            isFilePath: Boolean,
+            errorMsg: String
+        ) {
+            val decodeStartNs = System.nanoTime()
+            val resultJson = try {
+                V8IpcPayloadCodec.decode(applicationContext, resultOrPath, isFilePath)
+            } catch (err: Throwable) {
+                failHostDecode(extensionId, generationId, requestId, err)
+                return
+            }
+            val decodeMs = (System.nanoTime() - decodeStartNs) / 1_000_000L
+            dispatchResolvedHostResult(
+                extensionId = extensionId,
+                generationId = generationId,
+                requestId = requestId,
+                resultJson = resultJson,
+                errorMsg = errorMsg,
+                mode = if (isFilePath) "file" else "inline",
+                decodeMs = decodeMs
+            )
+        }
+
+        override fun resolveHostCallBundle(
+            extensionId: String,
+            generationId: Int,
+            requestId: String,
+            resultBundle: android.os.Bundle,
+            errorMsg: String
+        ) {
+            val decodeStartNs = System.nanoTime()
+            val (resultJson, mode) = try {
+                V8IpcPayloadCodec.decodeFromBundle(applicationContext, resultBundle)
+            } catch (err: Throwable) {
+                failHostDecode(extensionId, generationId, requestId, err)
+                return
+            }
+            val decodeMs = (System.nanoTime() - decodeStartNs) / 1_000_000L
+            dispatchResolvedHostResult(
+                extensionId = extensionId,
+                generationId = generationId,
+                requestId = requestId,
+                resultJson = resultJson,
+                errorMsg = errorMsg,
+                mode = mode,
+                decodeMs = decodeMs
+            )
         }
 
         override fun scheduleNativeTimer(

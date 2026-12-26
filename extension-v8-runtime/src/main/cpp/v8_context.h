@@ -104,6 +104,7 @@ private:
     static void ImportScriptsCallback(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void Utf8EncodeCallback(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void Utf8DecodeCallback(const v8::FunctionCallbackInfo<v8::Value>& args);
+    static void CryptoRandomCallback(const v8::FunctionCallbackInfo<v8::Value>& args);
     static void PromiseRejectCallback(v8::PromiseRejectMessage message);
     static void MessageCallback(v8::Local<v8::Message> message, v8::Local<v8::Value> data);
     static bool SetGlobalFunction(v8::Local<v8::Context> context, const char* name, v8::FunctionCallback callback);
