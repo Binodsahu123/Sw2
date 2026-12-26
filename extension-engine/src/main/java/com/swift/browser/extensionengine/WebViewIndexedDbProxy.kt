@@ -260,7 +260,12 @@ class WebViewIndexedDbProxy private constructor(
                 }
               } catch (_) {}
               function saveLogicalVersions() {
-                try { window.localStorage.setItem(LOGICAL_VERSIONS_KEY, JSON.stringify(pendingMeta)); } catch (_) {}
+                try {
+                  window.localStorage.setItem(LOGICAL_VERSIONS_KEY, JSON.stringify(pendingMeta));
+                  return true;
+                } catch (e) {
+                  throw new DOMException('Failed to persist IndexedDB logical version metadata: ' + (e && e.message ? e.message : e), 'UnknownError');
+                }
               }
               var cryptoKeys = Object.create(null); // extId -> { keyId: CryptoKey }
               var cryptoKeySeq = 0;
@@ -583,6 +588,11 @@ class WebViewIndexedDbProxy private constructor(
                   closeDb(pName);
                   var opened = await openRaw(pName, undefined, null);
                   var stores = readSchema(opened.db);
+                  var totalIndexes = 0;
+                  for (var si = 0; si < stores.length; si++) {
+                    totalIndexes += (stores[si].indexes ? stores[si].indexes.length : 0);
+                  }
+                  var legacyV1PhysicalVersion = 1 + stores.length + totalIndexes;
                   var oldVer;
                   if (opened.upgraded) {
                     oldVer = 0;
@@ -590,11 +600,12 @@ class WebViewIndexedDbProxy private constructor(
                     oldVer = curLogical;
                   } else if (stores.length === 0) {
                     oldVer = 0;
-                  } else if (reqVer !== undefined && reqVer < opened.db.version) {
-                    // Self-heal DBs whose internal Chromium version was bumped by runSchemaMutation
-                    // (e.g. v1 -> v3 for 2 object stores) before logicalVersions were persisted.
-                    oldVer = reqVer;
-                    pendingMeta[pName] = reqVer;
+                  } else if (reqVer === 1 && opened.db.version === legacyV1PhysicalVersion) {
+                    // Narrow self-heal: only recover legacy v1 DBs whose physical version exactly
+                    // matches 1 + storeCount + indexCount from earlier runSchemaMutation bumps.
+                    // Never bypass real downgrade checks (e.g. logical v2 -> v1).
+                    oldVer = 1;
+                    pendingMeta[pName] = 1;
                     saveLogicalVersions();
                   } else {
                     oldVer = opened.db.version;
