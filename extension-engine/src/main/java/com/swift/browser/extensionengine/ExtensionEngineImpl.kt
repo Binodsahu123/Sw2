@@ -849,7 +849,11 @@ class ExtensionEngineImpl(
                 webView.settings.javaScriptEnabled = true
                 webView.settings.domStorageEnabled = true
 
+                val previousBridge = webView.tag as? RuntimeBridge
                 val bridge = createBridge(webView, tabId, isPrivate, privateSessionId)
+                if (previousBridge != null && previousBridge !== bridge) {
+                    runCatching { previousBridge.dispose() }
+                }
                 bridge.updateCurrentUrl(webView.url)
                 webView.tag = bridge
                 val hasWebMessageTransport =
@@ -1845,7 +1849,7 @@ class ExtensionEngineImpl(
                             return;
                         }
                     }
-                    if (eventName === "port.onMessage") {
+                    if (eventName === "port.onMessage" || eventName === "runtime.portMessage") {
                         const channelId = payload.channelId || "";
                         const msg = payload.message !== undefined ? payload.message : payload;
                         if (channelId && typeof window._extPortMessage === "function") {
@@ -1853,7 +1857,7 @@ class ExtensionEngineImpl(
                             return;
                         }
                     }
-                    if (eventName === "port.onDisconnect") {
+                    if (eventName === "port.onDisconnect" || eventName === "runtime.portDisconnect") {
                         const channelId = payload.channelId || "";
                         if (channelId && typeof window._extPortDisconnect === "function") {
                             window._extPortDisconnect(channelId);

@@ -202,5 +202,9 @@ class V8IpcAndTimeoutRegressionTest {
         assertTrue(script.contains("eventName === 'runtime.onUserScriptConnect'"))
         assertTrue(script.contains("eventName === 'runtime.onMessageExternal'"))
         assertTrue(script.contains("eventName === 'runtime.onUserScriptMessage'"))
+        assertTrue(script.contains("eventName === 'port.onMessage' || eventName === 'runtime.portMessage'"))
+        assertTrue(script.contains("eventName === 'port.onDisconnect' || eventName === 'runtime.portDisconnect'"))
+        assertTrue(script.contains("payload.activeInfo && typeof payload.activeInfo === 'object'"))
+        assertTrue(script.contains("new global.DOMException('The operation was aborted.', 'AbortError')"))
     }
 }

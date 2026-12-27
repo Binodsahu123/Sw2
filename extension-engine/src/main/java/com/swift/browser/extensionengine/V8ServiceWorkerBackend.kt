@@ -302,6 +302,7 @@ class V8ServiceWorkerBackend(
         ).build()
     }
     private val activeFetchCalls = java.util.concurrent.ConcurrentHashMap<String, okhttp3.Call>()
+    private val clientAbortedFetchIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private var runtimeBridgeProvider: ((Any) -> Any)? = null
     private var contextAwareRuntimeBridgeProvider: ((Any, ExtensionContextType) -> Any)? = null
@@ -1610,11 +1611,20 @@ class V8ServiceWorkerBackend(
             val portName = args.optString(2)
             backendScope.launch {
                 runCatching {
+                    val swPath = extensionRegistry?.getExtension(extensionId)?.backgroundSpec?.serviceWorker
+                        ?.trim()?.removePrefix("/")?.ifBlank { "background.js" } ?: "background.js"
+                    val swSender = ExtensionSender(
+                        extensionId = extensionId,
+                        url = "chrome-extension://$extensionId/$swPath",
+                        origin = "chrome-extension://$extensionId",
+                        contextType = ExtensionContextType.SERVICE_WORKER
+                    )
                     portManager?.connect(
                         extensionId = targetId,
                         channelId = channelId,
                         portName = portName,
                         senderId = extensionId,
+                        sender = swSender,
                         targetContextType = ExtensionContextType.SERVICE_WORKER
                     )
                     serviceWorkerRegistry?.getWorker(extensionId)?.addKeepalive("PORT_CONNECTION", channelId)
@@ -1635,7 +1645,12 @@ class V8ServiceWorkerBackend(
             }
             backendScope.launch {
                 runCatching {
-                    portManager?.postMessage(channelId, messageObj, senderExtensionId = extensionId)
+                    portManager?.postMessage(
+                        channelId = channelId,
+                        message = messageObj,
+                        senderExtensionId = extensionId,
+                        senderContextType = ExtensionContextType.SERVICE_WORKER
+                    )
                     resolveHostCall(extensionId, generationId, requestId, "{\"status\":\"ok\"}", "")
                 }.onFailure { err ->
                     resolveHostCall(extensionId, generationId, requestId, "", err.message ?: "PORT_POST_FAILED")
@@ -1648,7 +1663,11 @@ class V8ServiceWorkerBackend(
             val channelId = args.optString(0)
             backendScope.launch {
                 runCatching {
-                    portManager?.disconnect(channelId, senderExtensionId = extensionId)
+                    portManager?.disconnect(
+                        channelId = channelId,
+                        senderExtensionId = extensionId,
+                        senderContextType = ExtensionContextType.SERVICE_WORKER
+                    )
                     serviceWorkerRegistry?.getWorker(extensionId)?.removeKeepalive(channelId)
                     resolveHostCall(extensionId, generationId, requestId, "{\"status\":\"ok\"}", "")
                 }.onFailure { err ->
@@ -1661,13 +1680,16 @@ class V8ServiceWorkerBackend(
         // 4. Real host-backed fetch abort cancellation hook (AbortSignal / timeout cleanup).
         if (apiName == "runtime.fetchAbort") {
             val targetRequestId = args.optString(0, "").trim()
+            if (targetRequestId.isNotEmpty()) {
+                clientAbortedFetchIds.add(targetRequestId)
+            }
             val activeCall = if (targetRequestId.isNotEmpty()) activeFetchCalls.remove(targetRequestId) else null
             val aborted = if (activeCall != null) {
                 activeCall.cancel()
-                Log.d(TAG, "FETCH_ABORTED ext=$extensionId gen=$generationId targetReq=$targetRequestId")
+                Log.d(TAG, "FETCH_ABORTED_BY_CLIENT ext=$extensionId gen=$generationId targetReq=$targetRequestId")
                 true
             } else {
-                false
+                targetRequestId.isNotEmpty()
             }
             resolveHostCall(extensionId, generationId, requestId, JSONObject().put("aborted", aborted).toString(), "")
             return
@@ -1814,6 +1836,12 @@ class V8ServiceWorkerBackend(
                     adapter?.notifyEvent("onSendHeaders", requestContext, headersToJson(currentHeaders, "requestHeaders"))
                     call = sharedOkHttpClient.newCall(finalRequest)
                     activeFetchCalls[requestId] = call
+                    if (clientAbortedFetchIds.remove(requestId)) {
+                        call.cancel()
+                        Log.d(TAG, "FETCH_ABORTED_BY_CLIENT_PREEXEC ext=$extensionId gen=$generationId req=$requestId queueMs=$queueMs")
+                        resolveHostCall(extensionId, generationId, requestId, "{\"aborted\":true}", "")
+                        return@launch
+                    }
                     val stillPending = serviceWorkerRegistry?.getWorker(extensionId)?.pendingRequests?.containsKey(requestId) ?: true
                     if (!stillPending) {
                         call.cancel()
@@ -1875,20 +1903,27 @@ class V8ServiceWorkerBackend(
                 } catch (t: Throwable) {
                     val execMs = System.currentTimeMillis() - startedAt
                     val canceled = call?.isCanceled() == true || (t is java.io.IOException && t.message?.contains("Canceled", ignoreCase = true) == true)
-                    val errText = if (canceled) "FETCH_ABORTED" else (t.message ?: "fetch failed")
-                    Log.w(TAG, "FETCH_FAILED ext=$extensionId gen=$generationId req=$requestId canceled=$canceled queueMs=$queueMs execMs=$execMs error=$errText")
-                    adapter?.notifyEvent("onErrorOccurred", requestContext, JSONObject().put("error", errText))
-                    resolveHostCall(
-                        extensionId,
-                        generationId,
-                        requestId,
-                        "",
-                        errText,
-                        throwable = t,
-                        fallbackSourceFile = "V8ServiceWorkerBackend.kt",
-                        fallbackLineNumber = 1661
-                    )
+                    val clientAborted = clientAbortedFetchIds.remove(requestId)
+                    if (clientAborted && canceled) {
+                        Log.d(TAG, "FETCH_CLIENT_ABORT_COMPLETE ext=$extensionId gen=$generationId req=$requestId queueMs=$queueMs execMs=$execMs")
+                        resolveHostCall(extensionId, generationId, requestId, "{\"aborted\":true}", "")
+                    } else {
+                        val errText = if (canceled) "FETCH_ABORTED" else (t.message ?: "fetch failed")
+                        Log.w(TAG, "FETCH_FAILED ext=$extensionId gen=$generationId req=$requestId canceled=$canceled queueMs=$queueMs execMs=$execMs error=$errText")
+                        adapter?.notifyEvent("onErrorOccurred", requestContext, JSONObject().put("error", errText))
+                        resolveHostCall(
+                            extensionId,
+                            generationId,
+                            requestId,
+                            "",
+                            errText,
+                            throwable = t,
+                            fallbackSourceFile = "V8ServiceWorkerBackend.kt",
+                            fallbackLineNumber = 1661
+                        )
+                    }
                 } finally {
+                    clientAbortedFetchIds.remove(requestId)
                     if (call != null) {
                         activeFetchCalls.remove(requestId, call)
                     }

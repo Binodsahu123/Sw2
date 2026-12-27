@@ -2603,19 +2603,22 @@ object V8WorkerBootstrap {
                         global.AbortSignal.prototype.removeEventListener = function(t, fn) {
                             if (t === 'abort') this._listeners = this._listeners.filter(function(x) { return x !== fn; });
                         };
+                        global.AbortSignal.prototype.throwIfAborted = function() {
+                            if (this.aborted) throw (this.reason !== undefined ? this.reason : new global.DOMException('The operation was aborted.', 'AbortError'));
+                        };
                         global.AbortController = function AbortController() {
                             this.signal = new global.AbortSignal();
                         };
                         global.AbortController.prototype.abort = function(reason) {
                             if (this.signal.aborted) return;
                             this.signal.aborted = true;
-                            this.signal.reason = reason || new Error('AbortError');
+                            this.signal.reason = reason !== undefined ? reason : new global.DOMException('The operation was aborted.', 'AbortError');
                             this.signal._listeners.slice().forEach(function(fn) { try { fn({ type: 'abort' }); } catch (_) {} });
                         };
                         global.AbortSignal.abort = function(reason) {
                             var s = new global.AbortSignal();
                             s.aborted = true;
-                            s.reason = reason || new Error('AbortError');
+                            s.reason = reason !== undefined ? reason : new global.DOMException('The operation was aborted.', 'AbortError');
                             return s;
                         };
                         global.AbortSignal.timeout = function(ms) {
@@ -5405,7 +5408,7 @@ object V8WorkerBootstrap {
                             return targetConnectEvent._dispatch(port);
                         }
 
-                        if (eventName === 'port.onMessage') {
+                        if (eventName === 'port.onMessage' || eventName === 'runtime.portMessage') {
                             var chId = payload ? payload.channelId : null;
                             var port = chId ? __activePorts[chId] : null;
                             if (port) {
@@ -5418,7 +5421,7 @@ object V8WorkerBootstrap {
                             return false;
                         }
 
-                        if (eventName === 'port.onDisconnect') {
+                        if (eventName === 'port.onDisconnect' || eventName === 'runtime.portDisconnect') {
                             var chId = payload ? payload.channelId : null;
                             var port = chId ? __activePorts[chId] : null;
                             if (port) {
@@ -5507,7 +5510,10 @@ object V8WorkerBootstrap {
                         }
 
                         if (eventName === 'tabs.onActivated') {
-                            return global.chrome.tabs.onActivated._dispatch(payload && typeof payload === 'object' ? payload : {});
+                            var actInfo = (payload && payload.activeInfo && typeof payload.activeInfo === 'object')
+                                ? payload.activeInfo
+                                : (payload && typeof payload === 'object' ? payload : {});
+                            return global.chrome.tabs.onActivated._dispatch(actInfo);
                         }
 
                         if (eventName === 'action.onClicked') {

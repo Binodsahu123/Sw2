@@ -240,4 +240,84 @@ class V8PortRoutingRegressionTest {
             targetDocumentId = null
         )
     }
+
+    @Test
+    fun serviceWorkerReplyAndDisconnectRouteBackToOriginatingContentScriptInsteadOfEchoing() {
+        val bus = MessageBus()
+        val portManager = PortManager(bus)
+        val extId = "urbanvpnporttest0000000000000002"
+        val deliveredMessages = CopyOnWriteArrayList<Pair<ExtensionContextType?, String?>>()
+        val deliveredDisconnects = CopyOnWriteArrayList<Pair<ExtensionContextType?, String?>>()
+
+        bus.registerPortListener(object : PortConnectionListener {
+            override fun onPortConnect(
+                extensionId: String,
+                channelId: String,
+                portName: String,
+                senderId: String,
+                targetContextType: ExtensionContextType?,
+                targetTabId: String?,
+                targetFrameId: Int?,
+                targetDocumentId: String?
+            ) {}
+
+            override fun onPortMessage(
+                channelId: String,
+                message: JSONObject,
+                targetExtensionId: String?,
+                targetContextType: ExtensionContextType?,
+                targetTabId: String?,
+                targetFrameId: Int?,
+                targetDocumentId: String?
+            ) {
+                deliveredMessages.add(targetContextType to targetTabId)
+            }
+
+            override fun onPortDisconnect(
+                channelId: String,
+                targetExtensionId: String?,
+                targetContextType: ExtensionContextType?,
+                targetTabId: String?,
+                targetFrameId: Int?,
+                targetDocumentId: String?
+            ) {
+                deliveredDisconnects.add(targetContextType to targetTabId)
+            }
+        })
+
+        val csSender = ExtensionSender(
+            extensionId = extId,
+            tabId = "tab-uuid-77",
+            frameId = 0,
+            url = "https://example.com/app",
+            origin = "https://example.com",
+            contextType = ExtensionContextType.CONTENT_SCRIPT
+        )
+        portManager.connect(
+            extensionId = extId,
+            channelId = "ch_cs_to_sw_reply",
+            portName = "urban_bridge",
+            senderId = extId,
+            sender = csSender,
+            tabId = "tab-uuid-77",
+            frameId = 0,
+            targetContextType = ExtensionContextType.SERVICE_WORKER,
+            emitConnect = false
+        )
+
+        portManager.postMessage(
+            channelId = "ch_cs_to_sw_reply",
+            message = JSONObject().put("pong", true),
+            senderExtensionId = extId,
+            senderContextType = ExtensionContextType.SERVICE_WORKER
+        )
+        portManager.disconnect(
+            channelId = "ch_cs_to_sw_reply",
+            senderExtensionId = extId,
+            senderContextType = ExtensionContextType.SERVICE_WORKER
+        )
+
+        assertEquals(listOf(ExtensionContextType.CONTENT_SCRIPT to "tab-uuid-77"), deliveredMessages.toList())
+        assertEquals(listOf(ExtensionContextType.CONTENT_SCRIPT to "tab-uuid-77"), deliveredDisconnects.toList())
+    }
 }

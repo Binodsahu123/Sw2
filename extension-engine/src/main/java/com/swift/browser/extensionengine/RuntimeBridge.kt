@@ -356,8 +356,15 @@ class RuntimeBridge(
     }
 
     fun buildSender(extensionId: String, resolvedUrl: String? = null): ExtensionSender {
-        val url = resolvedUrl ?: safeWebViewUrl()
-        val isExtUrl = com.swift.browser.extensionengine.origin.ExtensionUrl.isExtensionUrl(url)
+        val rawUrl = resolvedUrl ?: safeWebViewUrl()
+        val parsedExtUrl = com.swift.browser.extensionengine.origin.ExtensionUrl.parseExtensionUrl(rawUrl)
+        val isExtUrl = parsedExtUrl != null
+        val url = if (parsedExtUrl != null && parsedExtUrl.isWebViewUrl && rawUrl != null) {
+            val suffixIdx = rawUrl.indexOfAny(charArrayOf('?', '#'))
+            if (suffixIdx >= 0) parsedExtUrl.canonicalUrl + rawUrl.substring(suffixIdx) else parsedExtUrl.canonicalUrl
+        } else {
+            rawUrl
+        }
         val contextType = contextTypeOverride ?: when {
             isExtUrl -> {
                 val lower = (url ?: "").lowercase()
@@ -373,10 +380,14 @@ class RuntimeBridge(
             tabId != null -> ExtensionContextType.CONTENT_SCRIPT
             else -> ExtensionContextType.WEB_PAGE
         }
-        val origin = if (url != null && url.startsWith("http")) {
-            val uri = android.net.Uri.parse(url)
-            "${uri.scheme}://${uri.host}${if (uri.port > 0 && uri.port != 80 && uri.port != 443) ":${uri.port}" else ""}"
-        } else url
+        val origin = when {
+            parsedExtUrl != null -> "chrome-extension://${parsedExtUrl.extensionId}"
+            url != null && url.startsWith("http") -> {
+                val uri = android.net.Uri.parse(url)
+                "${uri.scheme}://${uri.host}${if (uri.port > 0 && uri.port != 80 && uri.port != 443) ":${uri.port}" else ""}"
+            }
+            else -> url
+        }
 
         val effectiveTabId = when (contextType) {
             ExtensionContextType.SERVICE_WORKER,
@@ -571,7 +582,7 @@ class RuntimeBridge(
                 if (replyProxy != null && extensionId.isNotBlank()) {
                     registerWorldReplyProxy(extensionId, replyProxy)
                 }
-                handleApiCall(api, extensionId, args, callbackId, runtimeGenerationId)
+                handleApiCall(api, extensionId, args, callbackId, runtimeGenerationId, resolvedUrl)
                 
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -586,9 +597,10 @@ class RuntimeBridge(
         extensionId: String,
         args: JSONArray,
         callbackId: String,
-        runtimeGenerationId: String
+        runtimeGenerationId: String,
+        resolvedUrl: String? = null
     ) {
-        val sender = buildSender(extensionId)
+        val sender = buildSender(extensionId, resolvedUrl)
         if (sender.contextType == ExtensionContextType.SERVICE_WORKER ||
             contextTypeOverride == ExtensionContextType.SERVICE_WORKER
         ) {

@@ -1138,6 +1138,7 @@ class ExtensionEngineApi private constructor(private val context: Context) {
             val data = org.json.JSONObject().apply {
                 put("activeInfo", org.json.JSONObject().apply {
                     put("tabId", intTabId)
+                    put("windowId", 1)
                 })
             }
             extensionManager.engine.eventManager.triggerEvent("tabs.onActivated", data)
@@ -1200,11 +1201,15 @@ class ExtensionEngineApi private constructor(private val context: Context) {
         (webView.tag as? RuntimeBridge)?.let { bridge ->
             bridge.clearWorldReplyProxies()
             bridge.updateCurrentUrl(url)
-            bridge.failPendingForDocument(resolvedTabId, 0, null)
+            if (resolvedTabId.isNotBlank()) {
+                bridge.failPendingForDocument(resolvedTabId, 0, null)
+            }
         }
-        notifyTabUpdated(tabId = resolvedTabId, url = url, status = "loading")
-        val engineImpl = extensionManager.engine as? ExtensionEngineImpl
-        engineImpl?.webNavigationAdapter?.notifyBeforeNavigate(resolvedTabId, url, isPrivate)
+        if (resolvedTabId.isNotBlank()) {
+            notifyTabUpdated(tabId = resolvedTabId, url = url, status = "loading")
+            val engineImpl = extensionManager.engine as? ExtensionEngineImpl
+            engineImpl?.webNavigationAdapter?.notifyBeforeNavigate(resolvedTabId, url, isPrivate)
+        }
     }
 
     fun onPageCommitVisible(
