@@ -110,4 +110,125 @@ class V8HostTimeoutRegressionTest {
         assertEquals(ktDiag.sourceFile, recorded.sourceFile)
         assertTrue(recorded.suggestedFix?.isNotBlank() == true)
     }
+
+    @Test
+    fun errorCatalogClassifiesEventListenerAndPortDisconnectErrors() {
+        val diag = ExtensionErrorCatalog.enrich(
+            message = "Event listener error [port.onDisconnect] args=(object): TypeError: Cannot read properties of undefined (reading 'values')\n    at service-worker/index.js:20573:46",
+            apiName = "port.onDisconnect"
+        )
+        assertEquals("EVENT_LISTENER_DISPATCH", diag.stage)
+        assertEquals("service-worker/index.js", diag.sourceFile)
+        assertEquals(20573, diag.lineNumber)
+        assertEquals(46, diag.columnNumber)
+        assertTrue(diag.suggestedFix.contains("Port listener"))
+    }
+
+    @Test
+    fun portManagerCleanupForTabTargetsServiceWorkerDisconnectAndPreservesBroadcast() {
+        val bus = MessageBus()
+        val portManager = PortManager(bus)
+        data class DisconnectRecord(
+            val channelId: String,
+            val targetExtensionId: String?,
+            val targetContextType: ExtensionContextType?,
+            val targetTabId: String?
+        )
+        val disconnects = java.util.concurrent.CopyOnWriteArrayList<DisconnectRecord>()
+        bus.registerPortListener(object : PortConnectionListener {
+            override fun onPortConnect(
+                extensionId: String,
+                channelId: String,
+                portName: String,
+                senderId: String,
+                targetContextType: ExtensionContextType?,
+                targetTabId: String?,
+                targetFrameId: Int?,
+                targetDocumentId: String?
+            ) {}
+
+            override fun onPortMessage(
+                channelId: String,
+                message: org.json.JSONObject,
+                targetExtensionId: String?,
+                targetContextType: ExtensionContextType?,
+                targetTabId: String?,
+                targetFrameId: Int?,
+                targetDocumentId: String?
+            ) {}
+
+            override fun onPortDisconnect(
+                channelId: String,
+                targetExtensionId: String?,
+                targetContextType: ExtensionContextType?,
+                targetTabId: String?,
+                targetFrameId: Int?,
+                targetDocumentId: String?
+            ) {
+                disconnects.add(
+                    DisconnectRecord(channelId, targetExtensionId, targetContextType, targetTabId)
+                )
+            }
+        })
+
+        // 1. SW -> Content script port (tabs.connect); closing tab notifies SW with targetExtensionId + SERVICE_WORKER.
+        val swSender = ExtensionSender(
+            extensionId = "ext_port_clean",
+            contextType = ExtensionContextType.SERVICE_WORKER
+        )
+        portManager.connect(
+            extensionId = "ext_port_clean",
+            channelId = "ch_sw_to_tab",
+            portName = "urban_bg",
+            senderId = "ext_port_clean",
+            sender = swSender,
+            targetContextType = ExtensionContextType.CONTENT_SCRIPT,
+            targetTabId = "tab-uuid-42",
+            targetFrameId = 0
+        )
+        portManager.cleanupForTab("tab-uuid-42")
+        assertEquals(1, disconnects.size)
+        assertEquals("ch_sw_to_tab", disconnects[0].channelId)
+        assertEquals("ext_port_clean", disconnects[0].targetExtensionId)
+        assertEquals(ExtensionContextType.SERVICE_WORKER, disconnects[0].targetContextType)
+
+        // 2. Content script -> SW port; closing tab notifies SW with targetExtensionId + SERVICE_WORKER.
+        disconnects.clear()
+        val csSender = ExtensionSender(
+            extensionId = "ext_port_clean",
+            tabId = "tab-uuid-99",
+            frameId = 0,
+            url = "https://example.com/page",
+            origin = "https://example.com",
+            contextType = ExtensionContextType.CONTENT_SCRIPT
+        )
+        portManager.connect(
+            extensionId = "ext_port_clean",
+            channelId = "ch_tab_to_sw",
+            portName = "urban_cs",
+            senderId = "ext_port_clean",
+            sender = csSender,
+            tabId = "tab-uuid-99",
+            frameId = 0,
+            targetContextType = ExtensionContextType.SERVICE_WORKER
+        )
+        portManager.cleanupForTab("tab-uuid-99")
+        assertEquals(1, disconnects.size)
+        assertEquals("ch_tab_to_sw", disconnects[0].channelId)
+        assertEquals("ext_port_clean", disconnects[0].targetExtensionId)
+        assertEquals(ExtensionContextType.SERVICE_WORKER, disconnects[0].targetContextType)
+
+        // 3. Direct disconnect(channelId) preserves single broadcast with null targetExtensionId.
+        disconnects.clear()
+        portManager.connect(
+            extensionId = "ext_port_clean",
+            channelId = "ch_manual_1",
+            portName = "manual",
+            senderId = "ext_port_clean"
+        )
+        portManager.disconnect("ch_manual_1")
+        assertEquals(1, disconnects.size)
+        assertEquals("ch_manual_1", disconnects[0].channelId)
+        assertEquals(null, disconnects[0].targetExtensionId)
+    }
 }

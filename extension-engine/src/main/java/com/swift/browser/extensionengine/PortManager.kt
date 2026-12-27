@@ -203,14 +203,52 @@ class PortManager(private val messageBus: MessageBus) {
 
     fun cleanupForTab(tabId: String) {
         registry.getAllActive().filter { it.tabId == tabId || it.sender?.tabId == tabId || it.targetTabId == tabId }
-            .forEach { disconnect(it.channelId) }
+            .forEach { conn ->
+                val targetSideClosed = conn.targetTabId == tabId
+                if (targetSideClosed) {
+                    disconnect(
+                        channelId = conn.channelId,
+                        senderExtensionId = conn.targetId,
+                        senderContextType = conn.targetContextType,
+                        senderTabId = tabId,
+                        senderFrameId = conn.targetFrameId
+                    )
+                } else {
+                    disconnect(
+                        channelId = conn.channelId,
+                        senderExtensionId = conn.sender?.extensionId ?: conn.senderId,
+                        senderContextType = conn.sender?.contextType,
+                        senderTabId = tabId,
+                        senderFrameId = conn.sender?.frameId ?: conn.frameId
+                    )
+                }
+            }
     }
 
     fun cleanupForFrame(tabId: String, frameId: Int) {
         registry.getAllActive().filter {
             (it.tabId == tabId || it.sender?.tabId == tabId || it.targetTabId == tabId) &&
                 (it.frameId == frameId || it.sender?.frameId == frameId || it.targetFrameId == frameId)
-        }.forEach { disconnect(it.channelId) }
+        }.forEach { conn ->
+            val targetSideClosed = conn.targetTabId == tabId && (conn.targetFrameId == null || conn.targetFrameId == frameId)
+            if (targetSideClosed) {
+                disconnect(
+                    channelId = conn.channelId,
+                    senderExtensionId = conn.targetId,
+                    senderContextType = conn.targetContextType,
+                    senderTabId = tabId,
+                    senderFrameId = frameId
+                )
+            } else {
+                disconnect(
+                    channelId = conn.channelId,
+                    senderExtensionId = conn.sender?.extensionId ?: conn.senderId,
+                    senderContextType = conn.sender?.contextType,
+                    senderTabId = tabId,
+                    senderFrameId = frameId
+                )
+            }
+        }
     }
 
     fun cleanupForExtension(extensionId: String) {

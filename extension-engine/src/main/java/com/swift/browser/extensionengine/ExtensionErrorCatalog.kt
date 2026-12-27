@@ -97,6 +97,9 @@ object ExtensionErrorCatalog {
         message.contains("Script compile error", ignoreCase = true) ||
             message.contains("Module instantiate", ignoreCase = true) ||
             message.contains("Module evaluate", ignoreCase = true) -> "V8_SCRIPT_EVAL"
+        message.contains("Event listener error", ignoreCase = true) ||
+            apiName.startsWith("runtime.on") ||
+            apiName.startsWith("port.on") -> "EVENT_LISTENER_DISPATCH"
         message.contains("UnhandledPromiseRejection") -> "JS_ASYNC_PROMISE"
         else -> "HOST_API_DISPATCH"
     }
@@ -149,6 +152,11 @@ object ExtensionErrorCatalog {
             "Fetch canceled via AbortController signal or host request expiry."
         apiName == "runtime.fetch" || message.contains("FETCH_FAILED") ->
             "OkHttp fetch failed in V8ServiceWorkerBackend. Verify network connectivity, DNS, TLS trust, proxy bypass rules, or target server status."
+        message.contains("Event listener error") &&
+            (message.contains("port.onDisconnect") || message.contains("runtime.onConnect")) ->
+            "Port listener threw during connect/disconnect dispatch. Verify sender metadata (tab/frameId/url/origin) and listener map state before accessing port fields."
+        message.contains("Event listener error") ->
+            "Extension event listener threw an uncaught exception during dispatch. Inspect stack trace sourceFile/lineNumber and event payload shape."
         message.contains("UnhandledPromiseRejection") ->
             "Extension Promise rejected without a .catch() handler. Attach error handling at call site or inspect underlying API error message."
         message.contains("PERMISSION") || message.contains("NOT_ALLOWED") ->

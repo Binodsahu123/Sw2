@@ -188,4 +188,18 @@ class V8IpcAndTimeoutRegressionTest {
             manager.stopWorker("ext_diag")
         }
     }
+
+    @Test
+    fun bootstrapPortApiHandlesExternalConnectAndOmitsCallerSender() {
+        val script = V8Worker.buildDefaultBootstrapScript(
+            extensionId = "ext_port_bootstrap",
+            manifestJson = """{"manifest_version":3}"""
+        )
+        assertTrue(script.contains("function Port(channelId, name, sender)"))
+        assertTrue(script.contains("return new Port(channelId, portName);"))
+        assertTrue(script.contains("eventName === 'runtime.onConnectExternal'"))
+        assertTrue(script.contains("eventName === 'runtime.onUserScriptConnect'"))
+        assertTrue(script.contains("eventName === 'runtime.onMessageExternal'"))
+        assertTrue(script.contains("eventName === 'runtime.onUserScriptMessage'"))
+    }
 }

@@ -1226,22 +1226,43 @@ class V8ServiceWorkerBackend(
         targetFrameId: Int?,
         targetDocumentId: String?
     ) {
+        if (targetContextType != null &&
+            targetContextType != ExtensionContextType.SERVICE_WORKER &&
+            targetContextType != ExtensionContextType.BACKGROUND
+        ) {
+            return
+        }
+        val conn = portManager?.registry?.get(channelId)
+        val senderJson = conn?.sender?.toJSONObject() ?: JSONObject().apply {
+            put("id", senderId)
+            if (targetTabId != null) {
+                put("tabId", targetTabId)
+                put("tab", JSONObject().apply {
+                    put("id", TabIdMapper.getIntId(targetTabId))
+                    put("windowId", 1)
+                })
+            }
+            if (targetFrameId != null) put("frameId", targetFrameId)
+            if (!targetDocumentId.isNullOrBlank()) put("documentId", targetDocumentId)
+        }
+        val connectEventName = when {
+            conn?.sender?.contextType == ExtensionContextType.USER_SCRIPT -> "runtime.onUserScriptConnect"
+            !senderId.equals(extensionId, ignoreCase = true) -> "runtime.onConnectExternal"
+            else -> "runtime.onConnect"
+        }
         if (!isWorkerRunning(extensionId)) {
             val wake = wakeController
             if (wake != null) {
                 val payload = JSONObject().apply {
                     put("channelId", channelId)
                     put("name", portName)
-                    put("sender", JSONObject().apply {
-                        put("id", senderId)
-                        if (targetTabId != null) put("tabId", targetTabId)
-                    })
+                    put("sender", senderJson)
                 }
                 wake.wakeAndExecute(
                     extensionId,
                     QueuedServiceWorkerEvent(
                         eventId = "port_connect_$channelId",
-                        eventName = "runtime.onConnect",
+                        eventName = connectEventName,
                         payload = payload
                     )
                 )
@@ -1254,12 +1275,9 @@ class V8ServiceWorkerBackend(
         val payload = JSONObject().apply {
             put("channelId", channelId)
             put("name", portName)
-            put("sender", JSONObject().apply {
-                put("id", senderId)
-                if (targetTabId != null) put("tabId", targetTabId)
-            })
+            put("sender", senderJson)
         }
-        evaluateEvent(extensionId, genId, "runtime.onConnect", payload)
+        evaluateEvent(extensionId, genId, connectEventName, payload)
     }
 
     override fun onPortMessage(
@@ -1271,6 +1289,12 @@ class V8ServiceWorkerBackend(
         targetFrameId: Int?,
         targetDocumentId: String?
     ) {
+        if (targetContextType != null &&
+            targetContextType != ExtensionContextType.SERVICE_WORKER &&
+            targetContextType != ExtensionContextType.BACKGROUND
+        ) {
+            return
+        }
         val extId = targetExtensionId ?: return
         if (!isWorkerRunning(extId)) {
             val wake = wakeController
@@ -1307,6 +1331,12 @@ class V8ServiceWorkerBackend(
         targetFrameId: Int?,
         targetDocumentId: String?
     ) {
+        if (targetContextType != null &&
+            targetContextType != ExtensionContextType.SERVICE_WORKER &&
+            targetContextType != ExtensionContextType.BACKGROUND
+        ) {
+            return
+        }
         val extId = targetExtensionId ?: return
         val worker = serviceWorkerRegistry?.getWorker(extId)
         worker?.removeKeepalive(channelId)

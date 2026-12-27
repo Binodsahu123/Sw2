@@ -426,6 +426,8 @@ class ExtensionTabsAdapter(
         val channelId = connectInfo?.optString("channelId", "")?.takeIf { it.isNotBlank() }
             ?: "port_tab_${uuid}_${System.currentTimeMillis()}"
         val name = connectInfo?.optString("name", "") ?: ""
+        val targetFrameId = connectInfo?.optInt("frameId", -1)?.takeIf { it >= 0 }
+        val targetDocumentId = connectInfo?.optString("documentId", "")?.trim()?.ifBlank { null }
 
         portManager.connect(
             extensionId = sender.extensionId,
@@ -433,7 +435,11 @@ class ExtensionTabsAdapter(
             portName = name,
             senderId = sender.extensionId,
             sender = sender,
-            tabId = uuid
+            tabId = uuid,
+            targetContextType = ExtensionContextType.CONTENT_SCRIPT,
+            targetTabId = uuid,
+            targetFrameId = targetFrameId,
+            targetDocumentId = targetDocumentId
         )
 
         return portManager.registry.get(channelId)!!

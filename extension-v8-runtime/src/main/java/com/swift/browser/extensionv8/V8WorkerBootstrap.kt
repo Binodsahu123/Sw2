@@ -689,7 +689,9 @@ object V8WorkerBootstrap {
                     function Port(channelId, name, sender) {
                         this.channelId = channelId;
                         this.name = name || '';
-                        this.sender = sender || { id: '${extensionId}' };
+                        if (sender !== undefined && sender !== null) {
+                            this.sender = sender;
+                        }
                         this.onMessage = __createEvent('port.onMessage', true);
                         this.onDisconnect = __createEvent('port.onDisconnect', true);
                         var self = this;
@@ -813,7 +815,7 @@ object V8WorkerBootstrap {
                                     if (arg1.name) name = arg1.name;
                                 }
                                 var channelId = 'channel_' + (++__reqCounter) + '_' + Date.now();
-                                var port = new Port(channelId, name, { id: extId });
+                                var port = new Port(channelId, name, undefined);
                                 __activePorts[channelId] = port;
                                 __callHost('runtime.portConnect', [targetId, channelId, name]);
                                 return port;
@@ -918,7 +920,7 @@ object V8WorkerBootstrap {
                             connect: function(tabId, connectInfo) {
                                 var name = (connectInfo && connectInfo.name) ? connectInfo.name : '';
                                 var channelId = 'tab_channel_' + (++__reqCounter) + '_' + Date.now();
-                                var port = new Port(channelId, name, { id: extId, tabId: tabId });
+                                var port = new Port(channelId, name, undefined);
                                 __activePorts[channelId] = port;
                                 var infoPayload = {
                                     name: name,
@@ -5358,12 +5360,19 @@ object V8WorkerBootstrap {
                             return false;
                         }
 
-                        if (eventName === 'runtime.onMessage' || eventName === 'onMessage') {
+                        if (eventName === 'runtime.onMessage' || eventName === 'onMessage' ||
+                            eventName === 'runtime.onMessageExternal' || eventName === 'onMessageExternal' ||
+                            eventName === 'runtime.onUserScriptMessage') {
                             var message = (payload && payload.message !== undefined) ? payload.message : payload;
                             var sender = (payload && payload.sender) ? payload.sender : { id: global.chrome.runtime.id };
                             var callbackId = (payload && payload.callbackId) ? payload.callbackId : (payload ? payload.messageId : null);
                             var keepaliveHandle = callbackId || ('msg_' + Date.now());
                             var responseSent = false;
+                            var targetMsgEvent = (eventName === 'runtime.onMessageExternal' || eventName === 'onMessageExternal')
+                                ? global.chrome.runtime.onMessageExternal
+                                : ((eventName === 'runtime.onUserScriptMessage')
+                                    ? global.chrome.runtime.onUserScriptMessage
+                                    : global.chrome.runtime.onMessage);
                             var sendResponse = function(response) {
                                 if (responseSent) return;
                                 responseSent = true;
@@ -5371,22 +5380,29 @@ object V8WorkerBootstrap {
                                 __callHost('runtime.keepalive', ['endMessageResponse', keepaliveHandle]);
                             };
 
-                            var asyncExpected = global.chrome.runtime.onMessage._dispatch(message, sender, sendResponse);
+                            var asyncExpected = targetMsgEvent._dispatch(message, sender, sendResponse);
                             if (asyncExpected) {
                                 __callHost('runtime.keepalive', ['startMessageResponse', keepaliveHandle, 'onMessageAsync']);
-                            } else if (callbackId && !responseSent && global.chrome.runtime.onMessage.hasListeners()) {
+                            } else if (callbackId && !responseSent && targetMsgEvent.hasListeners()) {
                                 sendResponse(null);
                             }
                             return asyncExpected;
                         }
 
-                        if (eventName === 'runtime.onConnect' || eventName === 'onConnect') {
+                        if (eventName === 'runtime.onConnect' || eventName === 'onConnect' ||
+                            eventName === 'runtime.onConnectExternal' || eventName === 'onConnectExternal' ||
+                            eventName === 'runtime.onUserScriptConnect') {
                             var channelId = (payload && payload.channelId) ? payload.channelId : ('ch_' + Date.now());
                             var portName = (payload && payload.name) ? payload.name : '';
                             var sender = (payload && payload.sender) ? payload.sender : { id: global.chrome.runtime.id };
                             var port = new Port(channelId, portName, sender);
                             __activePorts[channelId] = port;
-                            return global.chrome.runtime.onConnect._dispatch(port);
+                            var targetConnectEvent = (eventName === 'runtime.onConnectExternal' || eventName === 'onConnectExternal')
+                                ? global.chrome.runtime.onConnectExternal
+                                : ((eventName === 'runtime.onUserScriptConnect')
+                                    ? global.chrome.runtime.onUserScriptConnect
+                                    : global.chrome.runtime.onConnect);
+                            return targetConnectEvent._dispatch(port);
                         }
 
                         if (eventName === 'port.onMessage') {
