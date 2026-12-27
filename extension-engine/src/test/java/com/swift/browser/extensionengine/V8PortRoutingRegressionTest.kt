@@ -1,10 +1,14 @@
 package com.swift.browser.extensionengine
 
 import android.content.Context
-import android.os.Build
+import android.webkit.WebView
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.runBlocking
-import org.json.JSONArray
+import com.swift.browser.tabengine.api.TabEngineApi
+import com.swift.browser.tabengine.model.TabGroupModel
+import com.swift.browser.tabengine.model.TabModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -12,11 +16,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [Build.VERSION_CODES.UPSIDE_DOWN_CAKE])
 class V8PortRoutingRegressionTest {
 
     private data class ConnectEvent(
@@ -34,55 +36,80 @@ class V8PortRoutingRegressionTest {
         val targetContextType: ExtensionContextType?
     )
 
+    private class FakeTabEngineApi : TabEngineApi {
+        private val tabsById = linkedMapOf<String, TabModel>()
+        private val webViews = mutableMapOf<String, WebView>()
+        override val groups: StateFlow<List<TabGroupModel>> = MutableStateFlow(emptyList())
+        override val activeGroupId: StateFlow<String?> = MutableStateFlow(null)
+        override val activeTabId: StateFlow<String?> = MutableStateFlow(null)
+
+        override fun initialize() {}
+        override fun shutdown() {}
+        override fun handleLowMemory() {}
+
+        override fun createTab(
+            url: String,
+            title: String,
+            isIncognito: Boolean,
+            groupId: String?,
+            parentTabId: String?
+        ): TabModel {
+            val id = "tab-uuid-${tabsById.size + 1}"
+            val tab = TabModel(id = id, url = url, title = title)
+            tabsById[id] = tab
+            return tab
+        }
+
+        override fun getNormalTabs(): List<TabModel> = tabsById.values.toList()
+        override fun closeTab(tabId: String) { tabsById.remove(tabId) }
+        override fun switchTab(tabId: String) {}
+        override fun getWebView(tabId: String?): WebView? = tabId?.let { webViews[it] }
+        override fun putWebView(tabId: String?, webView: WebView) {
+            if (tabId != null) webViews[tabId] = webView
+        }
+        override fun getAllWebViews(): Map<String, WebView> = webViews.toMap()
+        override fun removeWebView(tabId: String?): WebView? = tabId?.let { webViews.remove(it) }
+        override fun registerBrowserCoreJob(tabId: String, generation: Long, job: Job) {}
+        override fun cancelBrowserCoreJobs(tabId: String) {}
+        override fun updateTabIfWebViewCurrent(
+            tabId: String,
+            webView: WebView,
+            generation: Long,
+            updater: (TabModel) -> TabModel
+        ): Boolean = false
+
+        override fun updateTab(tabId: String, updater: (TabModel) -> TabModel) {
+            tabsById[tabId]?.let { tabsById[tabId] = updater(it) }
+        }
+
+        override fun reorderTab(tabId: String, targetIndex: Int) {}
+        override fun reorderTabs(tabIds: List<String>, targetIndex: Int) {}
+        override fun updateGroup(groupId: String, updater: (TabGroupModel) -> TabGroupModel) {}
+        override fun reorderGroup(groupId: String, targetIndex: Int) {}
+        override fun createGroup(name: String, isIncognito: Boolean, color: Long?): TabGroupModel =
+            TabGroupModel(id = "grp-1", name = name, isIncognito = isIncognito, color = color ?: 0xFFCCCCCC)
+
+        override fun switchGroup(groupId: String) {}
+        override fun closeGroup(groupId: String) {}
+        override fun moveTabToGroup(tabId: String, targetGroupId: String) {}
+        override fun getActiveTab(): TabModel? = tabsById.values.firstOrNull()
+        override fun getActiveGroup(): TabGroupModel? = null
+        override fun getTab(tabId: String): TabModel? = tabsById[tabId]
+        override fun closeAllIncognitoTabs() {}
+        override fun saveSession() {}
+        override fun restoreSession(): List<TabGroupModel> = emptyList()
+    }
+
     @Test
-    fun tabsConnectTargetsContentScriptTabAndCleanupNotifiesServiceWorker() = runBlocking {
+    fun tabsConnectTargetsContentScriptTabAndCleanupNotifiesServiceWorker() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val registry = ExtensionRegistryImpl()
         val bus = MessageBus()
         val portManager = PortManager(bus)
-        val coreServices = BrowserCoreServices.get(context)
+        val tabEngine = FakeTabEngineApi()
         val permissionAdapter = ExtensionPermissionAdapter(context).apply { setRegistry(registry) }
         val permissionManager = PermissionManager(context, permissionAdapter).apply { setRegistry(registry) }
-        val eventManager = EventManager(bus, context)
-        val dnrAdapter = ExtensionDnrAdapter(permissionAdapter, registry, ExtensionDnrRuleStore(context))
-        val storageManager = StorageManager(ExtensionDatabase.getInstance(context), context, registry)
-        val tabsAdapter = ExtensionTabsAdapter(coreServices.tabs, registry, permissionManager, bus, portManager)
-        val router = ExtensionJsBridgeRouter(
-            registry = registry,
-            permissionAdapter = permissionAdapter,
-            storageBackend = ExtensionStorageBackend(storageManager),
-            messageBus = bus,
-            eventManager = eventManager,
-            tabsAdapter = tabsAdapter,
-            windowsAdapter = ExtensionWindowsAdapter(coreServices.tabs, tabsAdapter, registry, permissionManager),
-            tabGroupsAdapter = ExtensionTabGroupsAdapter(coreServices.tabs, registry, permissionManager),
-            sessionsAdapter = ExtensionSessionsAdapter(context, coreServices.tabs, tabsAdapter, registry, permissionManager),
-            cookieAdapter = ExtensionCookieAdapter(context, permissionAdapter, registry, eventManager),
-            bookmarksAdapter = ExtensionBookmarksAdapter(context, permissionManager, registry, eventManager, coreServices.bookmarks),
-            historyAdapter = ExtensionHistoryAdapter(permissionManager, registry, eventManager, coreServices.history),
-            downloadsAdapter = ExtensionDownloadsAdapter(context, permissionManager, registry, eventManager, coreServices.downloads),
-            dnrAdapter = dnrAdapter,
-            webRequestAdapter = ExtensionWebRequestAdapter(permissionAdapter, registry, eventManager, dnrAdapter),
-            scriptingAdapter = ExtensionScriptingAdapter(
-                permissionAdapter, registry,
-                ContentScriptManager(context, permissionManager, ScriptInjector(), CssInjector(), registry),
-                ScriptInjector(), CssInjector(), WorldAwareScriptExecutor(), permissionManager
-            ),
-            actionAdapter = ExtensionActionAdapter(permissionManager, registry, eventManager, context),
-            contextMenusAdapter = ExtensionContextMenusAdapter(permissionManager, registry, eventManager),
-            commandsAdapter = ExtensionCommandsAdapter(permissionManager, registry, eventManager),
-            omniboxAdapter = ExtensionOmniboxAdapter(permissionManager, registry, eventManager),
-            sidePanelAdapter = ExtensionSidePanelAdapter(permissionManager, registry, context),
-            managementAdapter = ExtensionManagementAdapter(permissionManager, registry, eventManager),
-            topSitesAdapter = ExtensionTopSitesAdapter(permissionManager, registry),
-            idleAdapter = ExtensionIdleAdapter(permissionManager, registry),
-            ttsAdapter = ExtensionTtsAdapter(permissionManager, registry),
-            searchAdapter = ExtensionSearchAdapter(permissionManager, registry),
-            alarmsAdapter = ExtensionAlarmsAdapter(permissionManager, registry, eventManager),
-            systemAdapter = ExtensionSystemAdapter(permissionManager, registry),
-            notificationsAdapter = ExtensionNotificationsAdapter(context, permissionManager, registry, eventManager),
-            context = context
-        )
+        val tabsAdapter = ExtensionTabsAdapter(tabEngine, registry, permissionManager, bus, portManager)
 
         val extId = "urbanvpnporttest0000000000000001"
         val ext = ParsedExtension(
@@ -144,36 +171,73 @@ class V8PortRoutingRegressionTest {
             }
         })
 
-        val tab = coreServices.tabs.createTab("https://example.com/vpn", "VPN Test")
+        val tab = tabEngine.createTab("https://example.com/vpn", "VPN Test")
         val numericTabId = TabIdMapper.getIntId(tab.id)
         val swSender = ExtensionSender(
             extensionId = extId,
             contextType = ExtensionContextType.SERVICE_WORKER
         )
 
-        router.handleCall(
+        val conn = tabsAdapter.connectToTab(
             sender = swSender,
-            api = "tabs.connect",
-            args = JSONArray().put(numericTabId).put(JSONObject().put("name", "urban_port"))
+            targetTabIdInput = numericTabId,
+            connectInfo = JSONObject().put("name", "urban_port")
         )
+        val channelId = conn.channelId
 
         assertEquals(1, connects.size)
         val connectEvent = connects[0]
+        assertEquals(channelId, connectEvent.channelId)
         assertEquals(extId, connectEvent.extensionId)
         assertEquals("urban_port", connectEvent.portName)
         assertEquals(ExtensionContextType.CONTENT_SCRIPT, connectEvent.targetContextType)
         assertEquals(tab.id, connectEvent.targetTabId)
 
-        val stored = portManager.registry.get(connectEvent.channelId)
+        val stored = portManager.registry.get(channelId)
         assertNotNull(stored)
         assertEquals(ExtensionContextType.CONTENT_SCRIPT, stored?.targetContextType)
         assertEquals(tab.id, stored?.targetTabId)
 
         portManager.cleanupForTab(tab.id)
         assertTrue(disconnects.any {
-            it.channelId == connectEvent.channelId &&
+            it.channelId == channelId &&
                 it.targetExtensionId == extId &&
                 it.targetContextType == ExtensionContextType.SERVICE_WORKER
         })
+
+        val swRegistry = ServiceWorkerRegistry()
+        val backend = V8ServiceWorkerBackend(context, useIsolatedWorkerProcess = false)
+        backend.setMessagingInfrastructure(
+            messageBus = bus,
+            portManager = portManager,
+            serviceWorkerRegistry = swRegistry,
+            wakeController = ServiceWorkerWakeController(
+                serviceWorkerRegistry = swRegistry,
+                executionBackend = backend,
+                extensionRegistry = registry,
+                bootstrapScriptProvider = { "" },
+                lifecyclePolicy = Mv3ServiceWorkerLifecycleCoordinator(swRegistry)
+            ),
+            extensionRegistry = registry
+        )
+        // Must ignore non-worker targeted connect/disconnect cleanly
+        backend.onPortConnect(
+            extensionId = extId,
+            channelId = "ch_cs_only",
+            portName = "urban_cs",
+            senderId = extId,
+            targetContextType = ExtensionContextType.CONTENT_SCRIPT,
+            targetTabId = tab.id,
+            targetFrameId = 0,
+            targetDocumentId = null
+        )
+        backend.onPortDisconnect(
+            channelId = "ch_cs_only",
+            targetExtensionId = extId,
+            targetContextType = ExtensionContextType.CONTENT_SCRIPT,
+            targetTabId = tab.id,
+            targetFrameId = 0,
+            targetDocumentId = null
+        )
     }
 }
