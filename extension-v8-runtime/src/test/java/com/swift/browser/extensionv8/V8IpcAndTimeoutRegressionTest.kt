@@ -206,5 +206,12 @@ class V8IpcAndTimeoutRegressionTest {
         assertTrue(script.contains("eventName === 'port.onDisconnect' || eventName === 'runtime.portDisconnect'"))
         assertTrue(script.contains("payload.activeInfo && typeof payload.activeInfo === 'object'"))
         assertTrue(script.contains("new global.DOMException('The operation was aborted.', 'AbortError')"))
+        assertTrue(script.contains("this.code = __domExceptionCodes[this.name] || 0;"))
+        assertTrue(script.contains("Error.captureStackTrace(this, global.DOMException)"))
+        assertTrue(script.contains("global.DOMException.ABORT_ERR = 20;"))
+        assertTrue(script.contains("this.onabort = null;"))
+        assertTrue(script.contains("if (typeof sig.onabort === 'function')"))
+        assertTrue(script.contains("redirect: redirect"))
+        assertTrue(script.contains("__callHost('runtime.fetchAbort', [fetchReqId]).catch(function() {});"))
     }
 }

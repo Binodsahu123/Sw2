@@ -231,4 +231,57 @@ class V8HostTimeoutRegressionTest {
         assertEquals("ch_manual_1", disconnects[0].channelId)
         assertEquals(null, disconnects[0].targetExtensionId)
     }
+
+    @Test
+    fun managedOkHttpClientIsRegisteredWithProxyAdapterAndEvictsSafelyOnChange() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val registry = ExtensionRegistryImpl()
+        val permAdapter = ExtensionPermissionAdapter(context).apply { setRegistry(registry) }
+        val permManager = PermissionManager(context, permAdapter).apply { setRegistry(registry) }
+        val extId = "proxy_pool_evict_ext"
+        registry.register(
+            ParsedExtension(
+                id = extId,
+                name = "Proxy Pool Evict",
+                version = "1.0.0",
+                manifestVersion = 3,
+                permissions = listOf("proxy"),
+                hostPermissions = emptyList(),
+                manifestJson = """{"manifest_version":3,"name":"Proxy Pool Evict","version":"1.0.0"}"""
+            ),
+            ExtensionState.INSTALLED_ENABLED
+        )
+        val sender = ExtensionSender(extensionId = extId, contextType = ExtensionContextType.SERVICE_WORKER)
+        val proxyAdapter = ExtensionProxyAdapter(context, permManager, registry, EventManager(MessageBus(), context))
+
+        val pool = okhttp3.ConnectionPool(5, 5, TimeUnit.MINUTES)
+        val managed = ExtensionProxyAdapter.registerManagedOkHttpClient(
+            ExtensionProxyAdapter.applyToOkHttpBuilder(
+                okhttp3.OkHttpClient.Builder().connectionPool(pool)
+            ).build()
+        )
+        assertEquals(0, managed.connectionPool.connectionCount())
+
+        proxyAdapter.setSettings(
+            sender,
+            org.json.JSONObject().put(
+                "value",
+                org.json.JSONObject()
+                    .put("mode", "fixed_servers")
+                    .put(
+                        "rules",
+                        org.json.JSONObject().put(
+                            "singleProxy",
+                            org.json.JSONObject()
+                                .put("scheme", "http")
+                                .put("host", "127.0.0.1")
+                                .put("port", 8888)
+                        )
+                    )
+            )
+        )
+        assertTrue(ExtensionProxyAdapter.currentProxySnapshot.active)
+        proxyAdapter.clearSettings(sender, null)
+        assertTrue(!ExtensionProxyAdapter.currentProxySnapshot.active)
+    }
 }

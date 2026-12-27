@@ -291,15 +291,18 @@ class V8ServiceWorkerBackend(
     // OkHttp's readTimeout covers both response-header wait and stalled body reads;
     // callTimeout enforces the hard end-to-end request deadline.
     private val sharedOkHttpClient: OkHttpClient by lazy {
-        ExtensionProxyAdapter.applyToOkHttpBuilder(
-            OkHttpClient.Builder()
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .writeTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(20, TimeUnit.SECONDS)
-                .callTimeout(25, TimeUnit.SECONDS)
-        ).build()
+        ExtensionProxyAdapter.registerManagedOkHttpClient(
+            ExtensionProxyAdapter.applyToOkHttpBuilder(
+                OkHttpClient.Builder()
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .writeTimeout(15, TimeUnit.SECONDS)
+                    .readTimeout(20, TimeUnit.SECONDS)
+                    .callTimeout(25, TimeUnit.SECONDS)
+                    .pingInterval(15, TimeUnit.SECONDS)
+            ).build()
+        )
     }
     private val activeFetchCalls = java.util.concurrent.ConcurrentHashMap<String, okhttp3.Call>()
     private val clientAbortedFetchIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -1216,6 +1219,18 @@ class V8ServiceWorkerBackend(
         )
     }
 
+    private fun isSelfOriginatedWorkerUiPort(
+        channelId: String,
+        targetExtensionId: String?,
+        targetContextType: ExtensionContextType?
+    ): Boolean {
+        if (targetContextType != null || targetExtensionId.isNullOrBlank()) return false
+        val conn = portManager?.registry?.get(channelId) ?: return false
+        return conn.sender?.contextType == ExtensionContextType.SERVICE_WORKER &&
+            conn.senderId.equals(targetExtensionId, ignoreCase = true) &&
+            conn.targetId.equals(targetExtensionId, ignoreCase = true)
+    }
+
     // PortConnectionListener implementation for incoming port connections and messages
     override fun onPortConnect(
         extensionId: String,
@@ -1231,6 +1246,9 @@ class V8ServiceWorkerBackend(
             targetContextType != ExtensionContextType.SERVICE_WORKER &&
             targetContextType != ExtensionContextType.BACKGROUND
         ) {
+            return
+        }
+        if (isSelfOriginatedWorkerUiPort(channelId, extensionId, targetContextType)) {
             return
         }
         val conn = portManager?.registry?.get(channelId)
@@ -1296,6 +1314,9 @@ class V8ServiceWorkerBackend(
         ) {
             return
         }
+        if (isSelfOriginatedWorkerUiPort(channelId, targetExtensionId, targetContextType)) {
+            return
+        }
         val extId = targetExtensionId ?: return
         if (!isWorkerRunning(extId)) {
             val wake = wakeController
@@ -1336,6 +1357,9 @@ class V8ServiceWorkerBackend(
             targetContextType != ExtensionContextType.SERVICE_WORKER &&
             targetContextType != ExtensionContextType.BACKGROUND
         ) {
+            return
+        }
+        if (isSelfOriginatedWorkerUiPort(channelId, targetExtensionId, targetContextType)) {
             return
         }
         val extId = targetExtensionId ?: return
@@ -1606,7 +1630,7 @@ class V8ServiceWorkerBackend(
 
         // 3. Port connections (dispatched off Binder thread so IPC/listener work never stalls)
         if (apiName == "runtime.portConnect") {
-            val targetId = args.optString(0)
+            val targetId = args.optString(0).ifBlank { extensionId }
             val channelId = args.optString(1)
             val portName = args.optString(2)
             backendScope.launch {
@@ -1619,13 +1643,25 @@ class V8ServiceWorkerBackend(
                         origin = "chrome-extension://$extensionId",
                         contextType = ExtensionContextType.SERVICE_WORKER
                     )
+                    val targetContext = if (targetId.equals(extensionId, ignoreCase = true)) {
+                        // Outbound runtime.connect from a Service Worker targets extension UI/offscreen
+                        // surfaces rather than echoing back into the same Service Worker isolate.
+                        ExtensionContextType.EXTENSION_PAGE
+                    } else {
+                        val targetExt = extensionRegistry?.getExtension(targetId)
+                        if (targetExt?.isServiceWorker == true) {
+                            ExtensionContextType.SERVICE_WORKER
+                        } else {
+                            ExtensionContextType.BACKGROUND
+                        }
+                    }
                     portManager?.connect(
                         extensionId = targetId,
                         channelId = channelId,
                         portName = portName,
                         senderId = extensionId,
                         sender = swSender,
-                        targetContextType = ExtensionContextType.SERVICE_WORKER
+                        targetContextType = targetContext
                     )
                     serviceWorkerRegistry?.getWorker(extensionId)?.addKeepalive("PORT_CONNECTION", channelId)
                     resolveHostCall(extensionId, generationId, requestId, "{\"status\":\"ok\"}", "")
@@ -1743,6 +1779,7 @@ class V8ServiceWorkerBackend(
                 return
             }
             val method = req.optString("method", "GET").uppercase()
+            val redirectMode = req.optString("redirect", "follow").trim().lowercase()
             val headers = req.optJSONObject("headers") ?: JSONObject()
             val originalHeaders = mutableMapOf<String, String>()
             val headerNames = headers.names()
@@ -1834,7 +1871,15 @@ class V8ServiceWorkerBackend(
                     val finalRequest = builder.build()
                     adapter?.notifyEvent("onBeforeSendHeaders", requestContext, headersToJson(currentHeaders, "requestHeaders"))
                     adapter?.notifyEvent("onSendHeaders", requestContext, headersToJson(currentHeaders, "requestHeaders"))
-                    call = sharedOkHttpClient.newCall(finalRequest)
+                    val fetchClient = if (redirectMode == "follow") {
+                        sharedOkHttpClient.newBuilder()
+                            .followRedirects(true)
+                            .followSslRedirects(true)
+                            .build()
+                    } else {
+                        sharedOkHttpClient
+                    }
+                    call = fetchClient.newCall(finalRequest)
                     activeFetchCalls[requestId] = call
                     if (clientAbortedFetchIds.remove(requestId)) {
                         call.cancel()
@@ -1849,6 +1894,11 @@ class V8ServiceWorkerBackend(
                         return@launch
                     }
                     call.execute().use { response ->
+                        if (redirectMode == "error" && response.isRedirect) {
+                            adapter?.notifyEvent("onErrorOccurred", requestContext, JSONObject().put("error", "FETCH_REDIRECT_ERROR"))
+                            resolveHostCall(extensionId, generationId, requestId, "", "FETCH_REDIRECT_ERROR")
+                            return@launch
+                        }
                         val responseHeaderMap = response.headers.toMultimap().mapValues { it.value.joinToString(", ") }
                         val finalResponseHeaders = applyHeaderRules(responseHeaderMap, responseRules)
                         adapter?.notifyEvent("onHeadersReceived", requestContext, headersToJson(finalResponseHeaders, "responseHeaders").put("statusCode", response.code))
@@ -1889,6 +1939,7 @@ class V8ServiceWorkerBackend(
                             put("status", response.code)
                             put("statusText", response.message)
                             put("url", response.request.url.toString())
+                            put("redirected", response.priorResponse != null)
                             put("body", body)
                             put("bodyBase64", base64)
                             put("headers", responseHeaders)
@@ -1904,8 +1955,8 @@ class V8ServiceWorkerBackend(
                     val execMs = System.currentTimeMillis() - startedAt
                     val canceled = call?.isCanceled() == true || (t is java.io.IOException && t.message?.contains("Canceled", ignoreCase = true) == true)
                     val clientAborted = clientAbortedFetchIds.remove(requestId)
-                    if (clientAborted && canceled) {
-                        Log.d(TAG, "FETCH_CLIENT_ABORT_COMPLETE ext=$extensionId gen=$generationId req=$requestId queueMs=$queueMs execMs=$execMs")
+                    if (clientAborted) {
+                        Log.d(TAG, "FETCH_CLIENT_ABORT_COMPLETE ext=$extensionId gen=$generationId req=$requestId canceled=$canceled queueMs=$queueMs execMs=$execMs")
                         resolveHostCall(extensionId, generationId, requestId, "{\"aborted\":true}", "")
                     } else {
                         val errText = if (canceled) "FETCH_ABORTED" else (t.message ?: "fetch failed")

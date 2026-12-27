@@ -85,6 +85,7 @@ class ExtensionProxyAdapter(
         }
 
         private val proxyStateListeners = CopyOnWriteArrayList<(ActiveProxySnapshot) -> Unit>()
+        private val managedHttpClients = CopyOnWriteArrayList<java.lang.ref.WeakReference<OkHttpClient>>()
 
         @Volatile
         var currentProxySnapshot: ActiveProxySnapshot = ActiveProxySnapshot(active = false)
@@ -96,6 +97,16 @@ class ExtensionProxyAdapter(
 
         fun removeProxyStateListener(listener: (ActiveProxySnapshot) -> Unit) {
             proxyStateListeners.remove(listener)
+        }
+
+        /**
+         * Registers an OkHttpClient whose pooled connections should be evicted whenever proxy
+         * routing changes so live HTTP/2 or keepalive sockets are not reused across proxy swaps.
+         */
+        fun registerManagedOkHttpClient(client: OkHttpClient): OkHttpClient {
+            managedHttpClients.removeAll { it.get() == null || it.get() === client }
+            managedHttpClients.add(java.lang.ref.WeakReference(client))
+            return client
         }
 
         private fun matchesBypassRuleFallback(host: String, rawRule: String): Boolean {
@@ -862,7 +873,20 @@ class ExtensionProxyAdapter(
     }
 
     private fun publishProxySnapshot(snapshot: ActiveProxySnapshot) {
+        val previous = currentProxySnapshot
         currentProxySnapshot = snapshot
+        if (previous != snapshot) {
+            val iterator = managedHttpClients.iterator()
+            while (iterator.hasNext()) {
+                val ref = iterator.next()
+                val client = ref.get()
+                if (client == null) {
+                    managedHttpClients.remove(ref)
+                } else {
+                    runCatching { client.connectionPool.evictAll() }
+                }
+            }
+        }
         for (listener in proxyStateListeners) {
             runCatching { listener(snapshot) }
         }

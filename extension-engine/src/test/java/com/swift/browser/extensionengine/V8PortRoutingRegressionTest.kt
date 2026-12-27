@@ -320,4 +320,96 @@ class V8PortRoutingRegressionTest {
         assertEquals(listOf(ExtensionContextType.CONTENT_SCRIPT to "tab-uuid-77"), deliveredMessages.toList())
         assertEquals(listOf(ExtensionContextType.CONTENT_SCRIPT to "tab-uuid-77"), deliveredDisconnects.toList())
     }
+
+    @Test
+    fun swOutboundExtensionPagePortRoutesUiRepliesBackToWorkerAndSuppressesNotifyWhenQueued() {
+        val bus = MessageBus()
+        val portManager = PortManager(bus)
+        val extId = "urbanvpnporttest0000000000000003"
+        val deliveredMessages = CopyOnWriteArrayList<Pair<ExtensionContextType?, ExtensionContextType?>>()
+        val deliveredDisconnects = CopyOnWriteArrayList<String>()
+
+        bus.registerPortListener(object : PortConnectionListener {
+            override fun onPortConnect(
+                extensionId: String,
+                channelId: String,
+                portName: String,
+                senderId: String,
+                targetContextType: ExtensionContextType?,
+                targetTabId: String?,
+                targetFrameId: Int?,
+                targetDocumentId: String?
+            ) {}
+
+            override fun onPortMessage(
+                channelId: String,
+                message: JSONObject,
+                targetExtensionId: String?,
+                targetContextType: ExtensionContextType?,
+                targetTabId: String?,
+                targetFrameId: Int?,
+                targetDocumentId: String?
+            ) {
+                deliveredMessages.add(targetContextType to null)
+            }
+
+            override fun onPortDisconnect(
+                channelId: String,
+                targetExtensionId: String?,
+                targetContextType: ExtensionContextType?,
+                targetTabId: String?,
+                targetFrameId: Int?,
+                targetDocumentId: String?
+            ) {
+                deliveredDisconnects.add("$channelId:$targetContextType")
+            }
+        })
+
+        val swSender = ExtensionSender(
+            extensionId = extId,
+            url = "chrome-extension://$extId/sw.js",
+            origin = "chrome-extension://$extId",
+            contextType = ExtensionContextType.SERVICE_WORKER
+        )
+        portManager.connect(
+            extensionId = extId,
+            channelId = "ch_sw_to_popup",
+            portName = "popup_sync",
+            senderId = extId,
+            sender = swSender,
+            targetContextType = ExtensionContextType.EXTENSION_PAGE,
+            emitConnect = false
+        )
+
+        // SW -> Popup routes to EXTENSION_PAGE; Popup reply routes back to SERVICE_WORKER (not POPUP).
+        portManager.postMessage(
+            channelId = "ch_sw_to_popup",
+            message = JSONObject().put("from", "sw"),
+            senderExtensionId = extId,
+            senderContextType = ExtensionContextType.SERVICE_WORKER
+        )
+        portManager.postMessage(
+            channelId = "ch_sw_to_popup",
+            message = JSONObject().put("from", "popup"),
+            senderExtensionId = extId,
+            senderContextType = ExtensionContextType.POPUP
+        )
+        assertEquals(
+            listOf(
+                ExtensionContextType.EXTENSION_PAGE to null,
+                ExtensionContextType.SERVICE_WORKER to null
+            ),
+            deliveredMessages.toList()
+        )
+
+        // Queued disconnect removes registry entry without bypassing wake queue via direct sendDisconnect.
+        portManager.disconnect(
+            channelId = "ch_sw_to_popup",
+            senderExtensionId = extId,
+            senderContextType = ExtensionContextType.POPUP,
+            notifyTarget = false
+        )
+        assertEquals(null, portManager.registry.get("ch_sw_to_popup"))
+        assertTrue(deliveredDisconnects.isEmpty())
+    }
 }

@@ -136,14 +136,17 @@ class RuntimeBridge(
         }
 
         private val sharedFetchClient: OkHttpClient by lazy {
-            ExtensionProxyAdapter.applyToOkHttpBuilder(
-                OkHttpClient.Builder()
-                    .connectTimeout(20, TimeUnit.SECONDS)
-                    .readTimeout(30, TimeUnit.SECONDS)
-                    .writeTimeout(20, TimeUnit.SECONDS)
-                    .followRedirects(true)
-                    .followSslRedirects(true)
-            ).build()
+            ExtensionProxyAdapter.registerManagedOkHttpClient(
+                ExtensionProxyAdapter.applyToOkHttpBuilder(
+                    OkHttpClient.Builder()
+                        .connectTimeout(20, TimeUnit.SECONDS)
+                        .readTimeout(30, TimeUnit.SECONDS)
+                        .writeTimeout(20, TimeUnit.SECONDS)
+                        .pingInterval(15, TimeUnit.SECONDS)
+                        .followRedirects(true)
+                        .followSslRedirects(true)
+                ).build()
+            )
         }
     }
 
@@ -159,6 +162,7 @@ class RuntimeBridge(
     private var cachedOwnExtensionId: String? = forcedOwnExtensionId?.trim()?.takeIf { it.isNotBlank() }
     /** Optional per-extension isolated-world reply proxies for dispatching events/messages into isolated worlds. */
     private val extensionWorldProxies = ConcurrentHashMap<String, JavaScriptReplyProxy>()
+    private val openedPortChannels = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var registeredContextKey: String? = null
     @Volatile private var registeredContextExtensionId: String? = null
 
@@ -244,7 +248,62 @@ class RuntimeBridge(
         extensionWorldProxies.clear()
     }
 
+    private fun disconnectPortChannel(
+        channelId: String,
+        senderExtensionId: String?,
+        senderContextType: ExtensionContextType?,
+        senderTabId: String?,
+        senderFrameId: Int?,
+        isPrivateSession: Boolean
+    ) {
+        val pm = portManager ?: return
+        val connection = pm.registry.get(channelId)
+        val targetIsServiceWorker = connection != null &&
+            connection.targetContextType == ExtensionContextType.SERVICE_WORKER &&
+            senderContextType != ExtensionContextType.SERVICE_WORKER
+        val targetWorker = if (targetIsServiceWorker && connection != null) {
+            serviceWorkerRegistry?.getWorker(connection.targetId)
+        } else null
+        val shouldQueueDisconnect = targetIsServiceWorker &&
+            serviceWorkerEventDispatcher != null &&
+            targetWorker != null &&
+            (targetWorker.state != ServiceWorkerState.RUNNING || targetWorker.pendingEvents.isNotEmpty())
+        pm.disconnect(
+            channelId = channelId,
+            senderExtensionId = senderExtensionId,
+            senderContextType = senderContextType,
+            senderTabId = senderTabId,
+            senderFrameId = senderFrameId,
+            notifyTarget = !shouldQueueDisconnect
+        )
+        if (shouldQueueDisconnect && connection != null) {
+            serviceWorkerEventDispatcher?.dispatchPortDisconnectEvent(
+                extensionId = connection.targetId,
+                channelId = channelId,
+                isPrivate = isPrivateSession
+            )
+        }
+    }
+
     fun dispose() {
+        val remainingChannels = openedPortChannels.toList()
+        openedPortChannels.clear()
+        val pm = portManager
+        if (pm != null && remainingChannels.isNotEmpty()) {
+            remainingChannels.forEach { channelId ->
+                runCatching {
+                    val conn = pm.registry.get(channelId)
+                    disconnectPortChannel(
+                        channelId = channelId,
+                        senderExtensionId = conn?.sender?.extensionId ?: conn?.senderId,
+                        senderContextType = conn?.sender?.contextType,
+                        senderTabId = conn?.sender?.tabId ?: tabId,
+                        senderFrameId = conn?.sender?.frameId ?: frameId,
+                        isPrivateSession = conn?.sender?.isPrivate ?: isPrivate
+                    )
+                }
+            }
+        }
         bridgeScope.cancel()
         pendingBridgeRequests.values.forEach { pending -> pending.timeoutRunnable?.let { mainHandler.removeCallbacks(it) } }
         pendingBridgeRequests.clear()
@@ -738,6 +797,9 @@ class RuntimeBridge(
                         registry.getExtension(targetExtId)?.manifestVersion == 2
 
                     val connectNow = {
+                        if (channelId.isNotBlank()) {
+                            openedPortChannels.add(channelId)
+                        }
                         val targetWorker = if (isServiceWorkerTarget) serviceWorkerRegistry?.getWorker(targetExtId) else null
                         val workerAlreadyRunning = targetWorker?.state == ServiceWorkerState.RUNNING
                         portManager.connect(
@@ -843,38 +905,21 @@ class RuntimeBridge(
             }
             "runtime.portDisconnect" -> {
                 val channelId = args.optString(0, "")
-                if (portManager != null) {
-                    val connection = portManager.registry.get(channelId)
-                    val targetIsServiceWorker = connection != null &&
-                        connection.targetContextType == ExtensionContextType.SERVICE_WORKER &&
-                        sender.contextType != ExtensionContextType.SERVICE_WORKER
-                    val targetWorker = if (targetIsServiceWorker && connection != null) {
-                        serviceWorkerRegistry?.getWorker(connection.targetId)
-                    } else null
-                    val shouldQueueDisconnect = targetIsServiceWorker &&
-                        serviceWorkerEventDispatcher != null &&
-                        targetWorker != null &&
-                        (targetWorker.state != ServiceWorkerState.RUNNING || targetWorker.pendingEvents.isNotEmpty())
-                    portManager.disconnect(
-                        channelId = channelId,
-                        senderExtensionId = sender.extensionId,
-                        senderContextType = sender.contextType,
-                        senderTabId = sender.tabId,
-                        senderFrameId = sender.frameId
-                    )
-                    if (shouldQueueDisconnect && connection != null) {
-                        serviceWorkerEventDispatcher.dispatchPortDisconnectEvent(
-                            extensionId = connection.targetId,
-                            channelId = channelId,
-                            isPrivate = sender.isPrivate
+                openedPortChannels.remove(channelId)
+                val connection = portManager?.registry?.get(channelId)
+                disconnectPortChannel(
+                    channelId = channelId,
+                    senderExtensionId = sender.extensionId,
+                    senderContextType = sender.contextType,
+                    senderTabId = sender.tabId,
+                    senderFrameId = sender.frameId,
+                    isPrivateSession = sender.isPrivate
+                )
+                connection?.targetId?.let { targetId ->
+                    if (registry.getExtension(targetId)?.manifestVersion == 2) {
+                        backgroundScriptManager?.notifyPortActivityChanged(
+                            targetId, sender.isPrivate, sender.privateSessionId
                         )
-                    }
-                    connection?.targetId?.let { targetId ->
-                        if (registry.getExtension(targetId)?.manifestVersion == 2) {
-                            backgroundScriptManager?.notifyPortActivityChanged(
-                                targetId, sender.isPrivate, sender.privateSessionId
-                            )
-                        }
                     }
                 }
                 sendSuccessResponse(callbackId, JSONObject().put("status", "disconnected"))
@@ -1126,6 +1171,15 @@ class RuntimeBridge(
         sendSuccessResponse(callbackId, response)
     }
 
+    private fun matchesTargetContext(targetContextType: ExtensionContextType?): Boolean {
+        if (targetContextType == null) return true
+        val own = ownExtensionId
+        val currentContext = own?.let { buildSender(it).contextType }
+            ?: if (tabId != null) ExtensionContextType.CONTENT_SCRIPT else ExtensionContextType.WEB_PAGE
+        if (currentContext == targetContextType) return true
+        return targetContextType == ExtensionContextType.EXTENSION_PAGE && own != null
+    }
+
     override fun onPortConnect(
         extensionId: String,
         channelId: String,
@@ -1139,10 +1193,7 @@ class RuntimeBridge(
         val view = webView ?: return
         val own = ownExtensionId
         if (own != null && !own.equals(extensionId, ignoreCase = true)) return
-        if (targetContextType != null) {
-            val ownContext = own?.let { buildSender(it).contextType }
-            if (ownContext != null && ownContext != targetContextType) return
-        }
+        if (!matchesTargetContext(targetContextType)) return
         if (targetTabId != null && (own == null || tabId != null) && tabId != targetTabId) return
         if (targetFrameId != null && (own == null || frameId != null) && frameId != targetFrameId) return
         if (!targetDocumentId.isNullOrBlank()) {
@@ -1191,11 +1242,7 @@ class RuntimeBridge(
     ) {
         val view = webView ?: return
         if (targetExtensionId != null && ownExtensionId != null && !ownExtensionId.equals(targetExtensionId, ignoreCase = true)) return
-        if (targetContextType != null) {
-            val currentContext = ownExtensionId?.let { buildSender(it).contextType }
-                ?: if (tabId != null) ExtensionContextType.CONTENT_SCRIPT else ExtensionContextType.WEB_PAGE
-            if (currentContext != targetContextType) return
-        }
+        if (!matchesTargetContext(targetContextType)) return
         if (targetTabId != null && (ownExtensionId == null || tabId != null) && tabId != targetTabId) return
         if (targetFrameId != null && (ownExtensionId == null || frameId != null) && frameId != targetFrameId) return
         if (!targetDocumentId.isNullOrBlank()) {
@@ -1247,11 +1294,7 @@ class RuntimeBridge(
     ) {
         val view = webView ?: return
         if (targetExtensionId != null && ownExtensionId != null && !ownExtensionId.equals(targetExtensionId, ignoreCase = true)) return
-        if (targetContextType != null) {
-            val currentContext = ownExtensionId?.let { buildSender(it).contextType }
-                ?: if (tabId != null) ExtensionContextType.CONTENT_SCRIPT else ExtensionContextType.WEB_PAGE
-            if (currentContext != targetContextType) return
-        }
+        if (!matchesTargetContext(targetContextType)) return
         if (targetTabId != null && (ownExtensionId == null || tabId != null) && tabId != targetTabId) return
         if (targetFrameId != null && (ownExtensionId == null || frameId != null) && frameId != targetFrameId) return
         if (!targetDocumentId.isNullOrBlank()) {

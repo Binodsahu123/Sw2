@@ -72,6 +72,18 @@ class PortManager(private val messageBus: MessageBus) {
         }
     }
 
+    private fun isExtensionUiContext(contextType: ExtensionContextType?): Boolean {
+        return when (contextType) {
+            ExtensionContextType.POPUP,
+            ExtensionContextType.OPTIONS,
+            ExtensionContextType.SIDE_PANEL,
+            ExtensionContextType.DEVTOOLS,
+            ExtensionContextType.OFFSCREEN_DOCUMENT,
+            ExtensionContextType.EXTENSION_PAGE -> true
+            else -> false
+        }
+    }
+
     private fun isSenderSourceEndpoint(
         conn: PortConnection,
         senderExtensionId: String?,
@@ -91,6 +103,12 @@ class PortManager(private val messageBus: MessageBus) {
         val targetCtx = conn.targetContextType
         if (senderContextType != null) {
             if (targetCtx != null && senderContextType == targetCtx && sourceCtx != targetCtx) {
+                return false
+            }
+            if (targetCtx == ExtensionContextType.EXTENSION_PAGE &&
+                isExtensionUiContext(senderContextType) &&
+                sourceCtx == ExtensionContextType.SERVICE_WORKER
+            ) {
                 return false
             }
             if (sourceCtx != null && senderContextType == sourceCtx && targetCtx != sourceCtx) {
@@ -173,7 +191,8 @@ class PortManager(private val messageBus: MessageBus) {
         senderExtensionId: String? = null,
         senderContextType: ExtensionContextType? = null,
         senderTabId: String? = null,
-        senderFrameId: Int? = null
+        senderFrameId: Int? = null,
+        notifyTarget: Boolean = true
     ) {
         val conn = registry.get(channelId) ?: return
         if (senderExtensionId != null &&
@@ -192,12 +211,14 @@ class PortManager(private val messageBus: MessageBus) {
 
         if (registry.remove(channelId) != null) {
             conn.isDisconnected = true
-            val targetExtensionId = if (senderIsSource) conn.targetId else if (senderExtensionId == null) null else conn.senderId
-            val targetContextType = if (senderIsSource) conn.targetContextType else if (senderExtensionId == null) null else conn.sender?.contextType
-            val targetTabId = if (senderIsSource) conn.targetTabId else if (senderExtensionId == null) null else conn.sender?.tabId
-            val targetFrameId = if (senderIsSource) conn.targetFrameId else if (senderExtensionId == null) null else conn.sender?.frameId
-            val targetDocumentId = if (senderIsSource) conn.targetDocumentId else if (senderExtensionId == null) null else conn.sender?.documentId
-            messenger.sendDisconnect(channelId, targetExtensionId, targetContextType, targetTabId, targetFrameId, targetDocumentId)
+            if (notifyTarget) {
+                val targetExtensionId = if (senderIsSource) conn.targetId else if (senderExtensionId == null) null else conn.senderId
+                val targetContextType = if (senderIsSource) conn.targetContextType else if (senderExtensionId == null) null else conn.sender?.contextType
+                val targetTabId = if (senderIsSource) conn.targetTabId else if (senderExtensionId == null) null else conn.sender?.tabId
+                val targetFrameId = if (senderIsSource) conn.targetFrameId else if (senderExtensionId == null) null else conn.sender?.frameId
+                val targetDocumentId = if (senderIsSource) conn.targetDocumentId else if (senderExtensionId == null) null else conn.sender?.documentId
+                messenger.sendDisconnect(channelId, targetExtensionId, targetContextType, targetTabId, targetFrameId, targetDocumentId)
+            }
         }
     }
 

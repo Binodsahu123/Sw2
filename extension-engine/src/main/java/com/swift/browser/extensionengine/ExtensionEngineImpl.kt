@@ -2586,6 +2586,7 @@ class ExtensionEngineImpl(
                                 const port = {
                                     name: portName,
                                     disconnect: function() {
+                                        if (window._ports) delete window._ports[channelId];
                                         bridgeCall("runtime.portDisconnect", [channelId]).catch(() => {});
                                     },
                                     onDisconnect: {
@@ -2716,7 +2717,8 @@ class ExtensionEngineImpl(
                                 const port = {
                                     name: portName,
                                     disconnect: function() {
-                                        bridgeCall("runtime.portDisconnect", [channelId]);
+                                        if (window._ports) delete window._ports[channelId];
+                                        bridgeCall("runtime.portDisconnect", [channelId]).catch(() => {});
                                     },
                                     onDisconnect: {
                                         listeners: [],
@@ -3463,6 +3465,7 @@ class ExtensionEngineImpl(
                         name: portName,
                         sender: sender,
                         disconnect: function() {
+                            if (window._ports) delete window._ports[channelId];
                             window._orionPostMessage("runtime.portDisconnect", [channelId], "dis_" + Date.now(), extId);
                         },
                         onDisconnect: {

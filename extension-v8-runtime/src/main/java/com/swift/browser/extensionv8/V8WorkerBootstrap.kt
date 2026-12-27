@@ -2595,13 +2595,19 @@ object V8WorkerBootstrap {
                         global.AbortSignal = function AbortSignal() {
                             this.aborted = false;
                             this.reason = undefined;
+                            this.onabort = null;
                             this._listeners = [];
                         };
-                        global.AbortSignal.prototype.addEventListener = function(t, fn) {
-                            if (t === 'abort' && typeof fn === 'function') this._listeners.push(fn);
+                        global.AbortSignal.prototype.addEventListener = function(t, fn, opts) {
+                            if (t !== 'abort' || typeof fn !== 'function') return;
+                            for (var i = 0; i < this._listeners.length; i++) {
+                                if (this._listeners[i].fn === fn) return;
+                            }
+                            this._listeners.push({ fn: fn, once: !!(opts && opts.once) });
                         };
                         global.AbortSignal.prototype.removeEventListener = function(t, fn) {
-                            if (t === 'abort') this._listeners = this._listeners.filter(function(x) { return x !== fn; });
+                            if (t !== 'abort') return;
+                            this._listeners = this._listeners.filter(function(x) { return x.fn !== fn; });
                         };
                         global.AbortSignal.prototype.throwIfAborted = function() {
                             if (this.aborted) throw (this.reason !== undefined ? this.reason : new global.DOMException('The operation was aborted.', 'AbortError'));
@@ -2611,9 +2617,18 @@ object V8WorkerBootstrap {
                         };
                         global.AbortController.prototype.abort = function(reason) {
                             if (this.signal.aborted) return;
-                            this.signal.aborted = true;
-                            this.signal.reason = reason !== undefined ? reason : new global.DOMException('The operation was aborted.', 'AbortError');
-                            this.signal._listeners.slice().forEach(function(fn) { try { fn({ type: 'abort' }); } catch (_) {} });
+                            var sig = this.signal;
+                            sig.aborted = true;
+                            sig.reason = reason !== undefined ? reason : new global.DOMException('The operation was aborted.', 'AbortError');
+                            var evt = { type: 'abort', target: sig, currentTarget: sig };
+                            if (typeof sig.onabort === 'function') {
+                                try { sig.onabort.call(sig, evt); } catch (_) {}
+                            }
+                            var snapshot = sig._listeners.slice();
+                            sig._listeners = snapshot.filter(function(entry) { return !entry.once; });
+                            snapshot.forEach(function(entry) {
+                                try { entry.fn.call(sig, evt); } catch (_) {}
+                            });
                         };
                         global.AbortSignal.abort = function(reason) {
                             var s = new global.AbortSignal();
@@ -2750,12 +2765,47 @@ object V8WorkerBootstrap {
                         };
                     }
                     if (typeof global.DOMException === 'undefined') {
+                        var __domExceptionCodes = {
+                            IndexSizeError: 1,
+                            HierarchyRequestError: 3,
+                            WrongDocumentError: 4,
+                            InvalidCharacterError: 5,
+                            NoModificationAllowedError: 7,
+                            NotFoundError: 8,
+                            NotSupportedError: 9,
+                            InUseAttributeError: 10,
+                            InvalidStateError: 11,
+                            SyntaxError: 12,
+                            InvalidModificationError: 13,
+                            NamespaceError: 14,
+                            InvalidAccessError: 15,
+                            TypeMismatchError: 17,
+                            SecurityError: 18,
+                            NetworkError: 19,
+                            AbortError: 20,
+                            URLMismatchError: 21,
+                            QuotaExceededError: 22,
+                            TimeoutError: 23,
+                            InvalidNodeTypeError: 24,
+                            DataCloneError: 25
+                        };
                         global.DOMException = function DOMException(message, name) {
                             this.message = message !== undefined ? String(message) : '';
                             this.name = name !== undefined ? String(name) : 'Error';
+                            this.code = __domExceptionCodes[this.name] || 0;
+                            if (typeof Error.captureStackTrace === 'function') {
+                                Error.captureStackTrace(this, global.DOMException);
+                            } else {
+                                var captured = new Error(this.message);
+                                captured.name = this.name;
+                                this.stack = captured.stack || '';
+                            }
                         };
                         global.DOMException.prototype = Object.create(Error.prototype);
                         global.DOMException.prototype.constructor = global.DOMException;
+                        global.DOMException.prototype.name = 'DOMException';
+                        global.DOMException.ABORT_ERR = 20;
+                        global.DOMException.TIMEOUT_ERR = 23;
                     }
 
                     if (typeof global.location === 'undefined') {
@@ -3859,6 +3909,7 @@ object V8WorkerBootstrap {
                         }
                         var method = String(init.method || (isReq ? input.method : 'GET') || 'GET').toUpperCase();
                         var credentials = init.credentials || (isReq ? input.credentials : 'include') || 'include';
+                        var redirect = String(init.redirect || (isReq ? input.redirect : 'follow') || 'follow').toLowerCase();
                         return new Promise(function(resolve, reject) {
                             var settled = false;
                             var fetchReqId = null;
@@ -3867,11 +3918,11 @@ object V8WorkerBootstrap {
                                     if (!settled) {
                                         settled = true;
                                         if (fetchReqId) {
-                                            __callHost('runtime.fetchAbort', [fetchReqId]);
+                                            __callHost('runtime.fetchAbort', [fetchReqId]).catch(function() {});
                                         }
                                         reject(signal.reason || new global.DOMException('The operation was aborted.', 'AbortError'));
                                     }
-                                });
+                                }, { once: true });
                             }
                             __callHost('runtime.fetch', [{
                                 url: url,
@@ -3879,7 +3930,8 @@ object V8WorkerBootstrap {
                                 headers: headers,
                                 body: body,
                                 bodyBase64: bodyBase64,
-                                credentials: credentials
+                                credentials: credentials,
+                                redirect: redirect
                             }], null, function(id) { fetchReqId = id; }).then(function(raw) {
                                 if (settled) return;
                                 settled = true;
@@ -3890,6 +3942,7 @@ object V8WorkerBootstrap {
                                     status: Number(raw.status || 0),
                                     statusText: String(raw.statusText || ''),
                                     url: String(raw.url || url),
+                                    redirected: !!raw.redirected,
                                     headers: raw.headers || {},
                                     _bodyBase64: b64
                                 }));
