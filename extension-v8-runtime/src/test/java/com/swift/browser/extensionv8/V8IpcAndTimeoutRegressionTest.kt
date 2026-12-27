@@ -213,5 +213,9 @@ class V8IpcAndTimeoutRegressionTest {
         assertTrue(script.contains("if (typeof sig.onabort === 'function')"))
         assertTrue(script.contains("redirect: redirect"))
         assertTrue(script.contains("__callHost('runtime.fetchAbort', [fetchReqId]).catch(function() {});"))
+        assertTrue(script.contains("Object.defineProperty(this, '_entries'"))
+        assertTrue(script.contains("else if (init instanceof global.URLSearchParams)"))
+        assertTrue(script.contains("global.URLSearchParams.prototype[Symbol.iterator]"))
+        assertTrue(script.contains("this._searchParams._onChange = function(serialized)"))
     }
 }

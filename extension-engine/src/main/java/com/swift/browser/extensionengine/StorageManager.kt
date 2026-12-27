@@ -110,11 +110,41 @@ class StorageManager(
 
     private fun isKeyFiltered(key: String, keys: Any?): Boolean {
         return when (keys) {
-            null -> true
+            null, JSONObject.NULL -> true
             is String -> key == keys
             is List<*> -> keys.contains(key)
+            is JSONArray -> (0 until keys.length()).any { !keys.isNull(it) && keys.optString(it) == key }
             is JSONObject -> keys.has(key)
             else -> false
+        }
+    }
+
+    private sealed class StorageLookup {
+        object All : StorageLookup()
+        data class Keys(val keys: List<String>) : StorageLookup()
+        data class WithDefaults(val defaults: JSONObject, val keys: List<String>) : StorageLookup()
+        object Empty : StorageLookup()
+    }
+
+    private fun resolveStorageLookup(keys: Any?): StorageLookup {
+        return when (keys) {
+            null, JSONObject.NULL -> StorageLookup.All
+            is String -> StorageLookup.Keys(listOf(keys))
+            is List<*> -> StorageLookup.Keys(keys.filterIsInstance<String>())
+            is JSONArray -> StorageLookup.Keys(
+                buildList(keys.length()) {
+                    for (i in 0 until keys.length()) {
+                        if (!keys.isNull(i)) {
+                            add(keys.optString(i))
+                        }
+                    }
+                }
+            )
+            is JSONObject -> StorageLookup.WithDefaults(
+                defaults = keys,
+                keys = keys.keys().asSequence().toList()
+            )
+            else -> StorageLookup.Empty
         }
     }
 
@@ -365,7 +395,7 @@ class StorageManager(
             } else if (change.has("value") && !change.isNull("value")) {
                 val value = change.opt("value")
                 enforceQuota(extensionId, "sync", get(extensionId, "sync", null), JSONObject().put(key, value))
-                storageDao.insertStorage(listOf(StorageEntity(extensionId, "sync", key, value.toString())))
+                storageDao.insertStorage(listOf(StorageEntity(extensionId, "sync", key, encodeStoredValue(value))))
                 changeObj.put("newValue", value)
             } else {
                 continue
@@ -412,25 +442,64 @@ class StorageManager(
         }
     }
 
+    private fun encodeStoredValue(value: Any?): String = when (value) {
+        null, JSONObject.NULL -> "null"
+        is String -> JSONObject.quote(value)
+        is Number, is Boolean, is JSONArray, is JSONObject -> value.toString()
+        else -> JSONObject.quote(value.toString())
+    }
+
     private fun parseRawValue(raw: String): Any {
         return try {
-            if (raw.startsWith("{")) {
-                JSONObject(raw)
-            } else if (raw.startsWith("[")) {
-                JSONArray(raw)
-            } else if (raw == "true" || raw == "false") {
-                raw.toBoolean()
-            } else {
-                val d = raw.toDoubleOrNull()
-                if (d != null) {
-                    if (raw.contains(".")) d else raw.toLong()
-                } else {
-                    raw
+            if (raw.length >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) {
+                val decoded = org.json.JSONTokener(raw).nextValue()
+                if (decoded is String) return decoded
+            }
+            when {
+                raw == "null" -> JSONObject.NULL
+                raw.startsWith("{") -> JSONObject(raw)
+                raw.startsWith("[") -> JSONArray(raw)
+                raw == "true" || raw == "false" -> raw.toBoolean()
+                else -> {
+                    val d = raw.toDoubleOrNull()
+                    if (d != null) {
+                        if (raw.contains(".")) d else raw.toLong()
+                    } else {
+                        raw
+                    }
                 }
             }
         } catch (e: Exception) {
             raw
         }
+    }
+
+    private fun readMapStore(keyStore: Map<String, String>, lookup: StorageLookup): JSONObject {
+        val result = JSONObject()
+        when (lookup) {
+            is StorageLookup.All -> {
+                for ((k, v) in keyStore) {
+                    result.put(k, parseRawValue(v))
+                }
+            }
+            is StorageLookup.Keys -> {
+                for (k in lookup.keys) {
+                    keyStore[k]?.let { result.put(k, parseRawValue(it)) }
+                }
+            }
+            is StorageLookup.WithDefaults -> {
+                for (key in lookup.keys) {
+                    val v = keyStore[key]
+                    if (v != null) {
+                        result.put(key, parseRawValue(v))
+                    } else {
+                        result.put(key, lookup.defaults.get(key))
+                    }
+                }
+            }
+            is StorageLookup.Empty -> Unit
+        }
+        return result
     }
 
     suspend fun get(
@@ -446,94 +515,34 @@ class StorageManager(
             return getManagedStorage(extensionId, keys)
         }
 
+        val lookup = resolveStorageLookup(keys)
+
         if (isPrivate) {
             val sessionId = privateSessionId ?: "default_private"
             val keyStore = privateStorageMap[sessionId]?.get("$extensionId:$area") ?: emptyMap()
-            val result = JSONObject()
-            when (keys) {
-                null -> {
-                    for ((k, v) in keyStore) {
-                        result.put(k, parseRawValue(v))
-                    }
-                }
-                is String -> {
-                    keyStore[keys]?.let { result.put(keys, parseRawValue(it)) }
-                }
-                is List<*> -> {
-                    val keysList = keys.filterIsInstance<String>()
-                    for (k in keysList) {
-                        keyStore[k]?.let { result.put(k, parseRawValue(it)) }
-                    }
-                }
-                is JSONObject -> {
-                    val defaultKeys = keys.keys().asSequence().toList()
-                    for (key in defaultKeys) {
-                        val v = keyStore[key]
-                        if (v != null) {
-                            result.put(key, parseRawValue(v))
-                        } else {
-                            result.put(key, keys.get(key))
-                        }
-                    }
-                }
-            }
-            return result
+            return readMapStore(keyStore, lookup)
         }
 
         if (area == "session") {
             val keyStore = sessionStorageMap[extensionId] ?: emptyMap()
-            val result = JSONObject()
-            when (keys) {
-                null -> {
-                    for ((k, v) in keyStore) {
-                        result.put(k, parseRawValue(v))
-                    }
-                }
-                is String -> {
-                    keyStore[keys]?.let { result.put(keys, parseRawValue(it)) }
-                }
-                is List<*> -> {
-                    val keysList = keys.filterIsInstance<String>()
-                    for (k in keysList) {
-                        keyStore[k]?.let { result.put(k, parseRawValue(it)) }
-                    }
-                }
-                is JSONObject -> {
-                    val defaultKeys = keys.keys().asSequence().toList()
-                    for (key in defaultKeys) {
-                        val v = keyStore[key]
-                        if (v != null) {
-                            result.put(key, parseRawValue(v))
-                        } else {
-                            result.put(key, keys.get(key))
-                        }
-                    }
-                }
-            }
-            return result
+            return readMapStore(keyStore, lookup)
         }
 
         val result = JSONObject()
-        val allEntities = when (keys) {
-            null -> {
-                storageDao.getStorageByArea(extensionId, area)
+        val allEntities = when (lookup) {
+            is StorageLookup.All -> storageDao.getStorageByArea(extensionId, area)
+            is StorageLookup.Keys -> {
+                if (lookup.keys.isEmpty()) emptyList()
+                else storageDao.getStorageByKeys(extensionId, area, lookup.keys)
             }
-            is String -> {
-                storageDao.getStorageByKeys(extensionId, area, listOf(keys))
-            }
-            is List<*> -> {
-                val keysList = keys.filterIsInstance<String>()
-                storageDao.getStorageByKeys(extensionId, area, keysList)
-            }
-            is JSONObject -> {
-                val defaultKeys = keys.keys().asSequence().toList()
-                val loaded = storageDao.getStorageByKeys(extensionId, area, defaultKeys)
-                for (key in defaultKeys) {
-                    result.put(key, keys.get(key))
+            is StorageLookup.WithDefaults -> {
+                for (key in lookup.keys) {
+                    result.put(key, lookup.defaults.get(key))
                 }
-                loaded
+                if (lookup.keys.isEmpty()) emptyList()
+                else storageDao.getStorageByKeys(extensionId, area, lookup.keys)
             }
-            else -> emptyList()
+            is StorageLookup.Empty -> emptyList()
         }
 
         for (entity in allEntities) {
@@ -570,7 +579,7 @@ class StorageManager(
                 val oldValueRaw = keyStore[key]
                 val oldValue = oldValueRaw?.let { parseRawValue(it) }
 
-                keyStore[key] = newValue.toString()
+                keyStore[key] = encodeStoredValue(newValue)
 
                 val changeObj = JSONObject()
                 if (oldValue != null) {
@@ -594,7 +603,7 @@ class StorageManager(
                 val oldValueRaw = keyStore[key]
                 val oldValue = oldValueRaw?.let { parseRawValue(it) }
 
-                keyStore[key] = newValue.toString()
+                keyStore[key] = encodeStoredValue(newValue)
 
                 val changeObj = JSONObject()
                 if (oldValue != null) {
@@ -633,7 +642,7 @@ class StorageManager(
 
         for (key in keysList) {
             val newValue = items.get(key)
-            val rawString = newValue.toString()
+            val rawString = encodeStoredValue(newValue)
             val persistedValue = encodeValueForPersistence(extensionId, area, key, rawString)
             entities.add(StorageEntity(extensionId, area, key, persistedValue))
 
@@ -815,12 +824,12 @@ class StorageManager(
     ): Long {
         checkAreaSupported(area)
         if (!isPrivate && (area == "local" || area == "sync")) {
-            val entities = when (keys) {
-                null -> storageDao.getStorageByArea(extensionId, area)
-                is String -> storageDao.getStorageByKeys(extensionId, area, listOf(keys))
-                is List<*> -> storageDao.getStorageByKeys(extensionId, area, keys.filterIsInstance<String>())
-                is JSONObject -> storageDao.getStorageByKeys(extensionId, area, keys.keys().asSequence().toList())
-                else -> emptyList()
+            val lookup = resolveStorageLookup(keys)
+            val entities = when (lookup) {
+                is StorageLookup.All -> storageDao.getStorageByArea(extensionId, area)
+                is StorageLookup.Keys -> if (lookup.keys.isEmpty()) emptyList() else storageDao.getStorageByKeys(extensionId, area, lookup.keys)
+                is StorageLookup.WithDefaults -> if (lookup.keys.isEmpty()) emptyList() else storageDao.getStorageByKeys(extensionId, area, lookup.keys)
+                is StorageLookup.Empty -> emptyList()
             }
             var totalBytes = 0L
             for (entity in entities) {

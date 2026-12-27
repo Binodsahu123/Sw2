@@ -284,4 +284,58 @@ class V8HostTimeoutRegressionTest {
         proxyAdapter.clearSettings(sender, null)
         assertTrue(!ExtensionProxyAdapter.currentProxySnapshot.active)
     }
+
+    @Test
+    fun storageManagerPreservesJsonStringTypesAndHandlesJsonArrayAndNullKeys() = kotlinx.coroutines.runBlocking {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = ExtensionDatabase.getInstance(context)
+        val registry = ExtensionRegistryImpl()
+        val extId = "storage_type_fidelity_ext"
+        val storageManager = StorageManager(db = db, context = context, registry = registry)
+
+        val jsonTokenString = """{"token":"anon_123","nested":{"ok":true}}"""
+        val jsonArrayString = """[1,2,3]"""
+        val realObject = org.json.JSONObject().put("mode", "vpn").put("count", 2)
+
+        for (isPrivate in listOf(false, true)) {
+            val areas = if (isPrivate) listOf("local") else listOf("local", "session")
+            for (area in areas) {
+                storageManager.clear(extId, area, isPrivate = isPrivate, privateSessionId = "priv_1")
+                val items = org.json.JSONObject()
+                    .put("str_json", jsonTokenString)
+                    .put("str_arr", jsonArrayString)
+                    .put("str_num", "12345")
+                    .put("str_bool", "true")
+                    .put("str_null", "null")
+                    .put("real_null", org.json.JSONObject.NULL)
+                    .put("real_obj", realObject)
+                    .put("real_bool", true)
+                storageManager.set(extId, area, items, isPrivate = isPrivate, privateSessionId = "priv_1")
+
+                // JSONArray lookup (matches ExtensionJsBridgeRouter args.opt)
+                val byArray = storageManager.get(
+                    extId,
+                    area,
+                    org.json.JSONArray().put("str_json").put("real_obj"),
+                    isPrivate = isPrivate,
+                    privateSessionId = "priv_1"
+                )
+                assertTrue("Expected String, not JSONObject for str_json ($area/private=$isPrivate)", byArray.get("str_json") is String)
+                assertEquals(jsonTokenString, byArray.getString("str_json"))
+                assertTrue("Expected JSONObject for real_obj ($area/private=$isPrivate)", byArray.get("real_obj") is org.json.JSONObject)
+                assertEquals("vpn", byArray.getJSONObject("real_obj").getString("mode"))
+
+                // JSONObject.NULL lookup (matches storage.get(null) via JSON IPC)
+                val byNull = storageManager.get(extId, area, org.json.JSONObject.NULL, isPrivate = isPrivate, privateSessionId = "priv_1")
+                assertEquals(jsonArrayString, byNull.get("str_arr"))
+                assertEquals("12345", byNull.get("str_num"))
+                assertEquals("true", byNull.get("str_bool"))
+                assertEquals("null", byNull.get("str_null"))
+                assertEquals(org.json.JSONObject.NULL, byNull.get("real_null"))
+                assertEquals(true, byNull.get("real_bool"))
+
+                storageManager.clear(extId, area, isPrivate = isPrivate, privateSessionId = "priv_1")
+            }
+        }
+    }
 }

@@ -24,7 +24,7 @@ object ApiErrorFormatter {
     fun serializeResult(result: Any?): String {
         return when (result) {
             is JSONObject, is JSONArray -> result.toString()
-            null -> "null"
+            null, is Unit, JSONObject.NULL -> "null"
             is String -> JSONObject.quote(result)
             is Number, is Boolean -> result.toString()
             else -> JSONObject.wrap(result)?.toString() ?: "null"

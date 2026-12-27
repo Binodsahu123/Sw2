@@ -257,11 +257,10 @@ class RuntimeBridge(
         isPrivateSession: Boolean
     ) {
         val pm = portManager ?: return
-        val connection = pm.registry.get(channelId)
-        val targetIsServiceWorker = connection != null &&
-            connection.targetContextType == ExtensionContextType.SERVICE_WORKER &&
+        val connection = pm.registry.get(channelId) ?: return
+        val targetIsServiceWorker = connection.targetContextType == ExtensionContextType.SERVICE_WORKER &&
             senderContextType != ExtensionContextType.SERVICE_WORKER
-        val targetWorker = if (targetIsServiceWorker && connection != null) {
+        val targetWorker = if (targetIsServiceWorker) {
             serviceWorkerRegistry?.getWorker(connection.targetId)
         } else null
         val shouldQueueDisconnect = targetIsServiceWorker &&
@@ -276,7 +275,7 @@ class RuntimeBridge(
             senderFrameId = senderFrameId,
             notifyTarget = !shouldQueueDisconnect
         )
-        if (shouldQueueDisconnect && connection != null) {
+        if (shouldQueueDisconnect) {
             serviceWorkerEventDispatcher?.dispatchPortDisconnectEvent(
                 extensionId = connection.targetId,
                 channelId = channelId,
@@ -875,15 +874,16 @@ class RuntimeBridge(
                     val targetIsServiceWorker = conn != null &&
                         conn.targetContextType == ExtensionContextType.SERVICE_WORKER &&
                         sender.contextType != ExtensionContextType.SERVICE_WORKER
-                    val targetWorker = if (targetIsServiceWorker && conn != null) {
+                    val targetWorker = if (conn != null && targetIsServiceWorker) {
                         serviceWorkerRegistry?.getWorker(conn.targetId)
                     } else null
-                    val shouldQueueForWorker = targetIsServiceWorker &&
+                    val shouldQueueForWorker = conn != null &&
+                        targetIsServiceWorker &&
                         serviceWorkerEventDispatcher != null &&
                         targetWorker != null &&
                         (targetWorker.state != ServiceWorkerState.RUNNING || targetWorker.pendingEvents.isNotEmpty())
 
-                    if (shouldQueueForWorker && conn != null) {
+                    if (conn != null && shouldQueueForWorker) {
                         serviceWorkerEventDispatcher.dispatchPortMessageEvent(
                             extensionId = conn.targetId,
                             channelId = channelId,
