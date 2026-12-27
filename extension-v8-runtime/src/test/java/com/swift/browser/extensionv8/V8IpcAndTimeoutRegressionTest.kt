@@ -196,7 +196,8 @@ class V8IpcAndTimeoutRegressionTest {
             manifestJson = """{"manifest_version":3}"""
         )
         assertTrue(script.contains("function Port(channelId, name, sender)"))
-        assertTrue(script.contains("return new Port(channelId, portName);"))
+        assertTrue(script.contains("var port = new Port(channelId, name, undefined);"))
+        assertTrue(script.contains("var port = new Port(channelId, portName, sender);"))
         assertTrue(script.contains("eventName === 'runtime.onConnectExternal'"))
         assertTrue(script.contains("eventName === 'runtime.onUserScriptConnect'"))
         assertTrue(script.contains("eventName === 'runtime.onMessageExternal'"))
