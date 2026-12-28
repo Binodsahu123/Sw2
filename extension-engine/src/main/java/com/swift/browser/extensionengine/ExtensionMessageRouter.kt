@@ -224,6 +224,20 @@ class ExtensionMessageRouter(
         }
     }
 
+    fun scheduleNoReceiver(extensionId: String, callbackId: String, delayMs: Long = 200L) {
+        if (callbackId.isBlank()) return
+        mainHandler.postDelayed({
+            val entry = pendingMessages.entries.firstOrNull {
+                it.key.endsWith("_$callbackId") || it.value.callbackId == callbackId
+            }
+            if (entry != null && entry.value.extensionId.equals(extensionId, ignoreCase = true)) {
+                pendingMessages.remove(entry.key)
+                entry.value.onCompleted?.invoke()
+                entry.value.onResponse(null, "Could not establish connection. Receiving end does not exist.")
+            }
+        }, delayMs.coerceAtLeast(1L))
+    }
+
     fun handleSendResponse(extensionId: String, targetCallbackId: String, responseData: Any) {
         val gen = registry.getExtensionGeneration(extensionId).toString()
         val key = "${extensionId}_${gen}_$targetCallbackId"

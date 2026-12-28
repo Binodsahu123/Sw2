@@ -280,13 +280,16 @@ class ExtensionActionAdapter(
         return JSONObject().put("title", title)
     }
 
-    fun setIcon(sender: ExtensionSender, details: JSONObject, context: Context? = null): JSONObject {
+    fun setIcon(sender: ExtensionSender, details: JSONObject, context: Context? = this.context): JSONObject {
         val ext = validate(sender)
+        val tabId = if (details.has("tabId") && details.optString("tabId").isNotBlank()) details.optString("tabId") else null
+        var path = details.optString("path", details.optJSONObject("path")?.optString("16") ?: "")
         if (details.has("imageData") || details.has("imageDataMap")) {
-            throw IllegalArgumentException("ACTION_ICON_DATA_UNSUPPORTED")
-        }
-        val path = details.optString("path", details.optJSONObject("path")?.optString("16") ?: "")
-        if (path.isNotBlank() && context != null) {
+            val rawImageData = details.opt("imageData") ?: details.opt("imageDataMap")
+            val storedIcon = persistRenderedImageDataIcon(context ?: this.context, ext.id, rawImageData)
+                ?: throw IllegalArgumentException("ACTION_ICON_INVALID")
+            path = storedIcon
+        } else if (path.isNotBlank() && context != null) {
             try {
                 validateResourcePath(context, ext, path)
             } catch (e: IllegalArgumentException) {
@@ -296,11 +299,62 @@ class ExtensionActionAdapter(
                 throw e
             }
         }
-        val tabId = if (details.has("tabId") && details.optString("tabId").isNotBlank()) details.optString("tabId") else null
         val state = getOrCreateState(ext.id, tabId)
-        state.icon = path
+        if (path.isNotBlank()) {
+            state.icon = path
+        }
         maybePersist(ext.id, tabId, state)
         return JSONObject().put("status", "success").put("path", path)
+    }
+
+    private fun persistRenderedImageDataIcon(ctx: Context?, extensionId: String, rawImageData: Any?): String? {
+        val obj = rawImageData as? JSONObject ?: return null
+        val candidate = if (obj.has("width") && obj.has("height")) {
+            obj
+        } else {
+            val preferredSizes = listOf("128", "64", "48", "32", "24", "19", "16")
+            preferredSizes.firstNotNullOfOrNull { key -> obj.optJSONObject(key) }
+                ?: obj.keys().asSequence().firstNotNullOfOrNull { k -> obj.optJSONObject(k) }
+        } ?: return null
+
+        val width = candidate.optInt("width", 0)
+        val height = candidate.optInt("height", 0)
+        val rgbaBase64 = candidate.optString("rgbaBase64", "").trim()
+        if (width <= 0 || height <= 0) return null
+        if (rgbaBase64.isEmpty()) {
+            return "memory://action-icon/$extensionId/${width}x${height}"
+        }
+        return runCatching {
+            val rgba = android.util.Base64.decode(rgbaBase64, android.util.Base64.DEFAULT)
+            val expectedBytes = width * height * 4
+            if (rgba.size < expectedBytes) return@runCatching null
+            val argb = IntArray(width * height)
+            var p = 0
+            for (i in argb.indices) {
+                val r = rgba[p++].toInt() and 0xFF
+                val g = rgba[p++].toInt() and 0xFF
+                val b = rgba[p++].toInt() and 0xFF
+                val a = rgba[p++].toInt() and 0xFF
+                argb[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            val bitmap = android.graphics.Bitmap.createBitmap(argb, width, height, android.graphics.Bitmap.Config.ARGB_8888)
+            val cacheRoot = ctx?.cacheDir
+            if (cacheRoot != null) {
+                val dir = java.io.File(cacheRoot, "action_icons")
+                if (!dir.exists()) dir.mkdirs()
+                val outFile = java.io.File(dir, "${extensionId.lowercase().trim()}.png")
+                java.io.FileOutputStream(outFile).use { fos ->
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fos)
+                }
+                bitmap.recycle()
+                outFile.absolutePath
+            } else {
+                val baos = java.io.ByteArrayOutputStream()
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, baos)
+                bitmap.recycle()
+                "data:image/png;base64," + android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+            }
+        }.getOrNull()
     }
 
     fun setBadgeBackgroundColor(sender: ExtensionSender, details: JSONObject): JSONObject {

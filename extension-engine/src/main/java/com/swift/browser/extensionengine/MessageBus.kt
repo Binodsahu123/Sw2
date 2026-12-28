@@ -9,6 +9,7 @@ interface MessageListener {
         val targetExtId = message.optString("__targetExtensionId__", message.optString("__targetExtensionId", sender.extensionId))
         onMessageReceived(targetExtId, sender.tabId, message, callbackId, targetTabId)
     }
+    fun canReceiveTabMessage(targetTabId: String): Boolean = true
     fun onResponseReceived(extensionId: String, callbackId: String, response: Any)
 }
 
@@ -101,6 +102,9 @@ class MessageBus {
             }
         }
     }
+
+    fun hasAnyTargetForTab(targetTabId: String): Boolean =
+        listeners.any { runCatching { it.canReceiveTabMessage(targetTabId) }.getOrDefault(true) }
 
     fun broadcastResponse(extensionId: String, callbackId: String, response: Any) {
         listeners.forEach { listener ->

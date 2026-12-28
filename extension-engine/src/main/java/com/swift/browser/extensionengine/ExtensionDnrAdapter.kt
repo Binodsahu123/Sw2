@@ -74,7 +74,7 @@ class ExtensionDnrAdapter(
 
     companion object {
         const val GUARANTEED_MINIMUM_STATIC_RULES = 30_000
-        const val MAX_STATIC_RULES_PER_EXTENSION = 30_000
+        const val MAX_STATIC_RULES_PER_EXTENSION = 150_000
         private const val MIN_FREE_HEAP_BYTES = 32L * 1024L * 1024L
         private const val MIN_FREE_HEAP_FRACTION = 0.20
     }
@@ -122,6 +122,40 @@ class ExtensionDnrAdapter(
         return JSONObject().put("status", "success")
     }
 
+    fun updateStaticRules(sender: ExtensionSender, options: JSONObject): JSONObject {
+        validateDnrPermission(sender)
+        val extId = sender.extensionId
+        val rulesetId = options.optString("rulesetId", "").trim()
+        if (rulesetId.isBlank()) {
+            throw IllegalArgumentException("rulesetId is required for updateStaticRules")
+        }
+        val enableIds = mutableSetOf<Int>()
+        options.optJSONArray("enableRuleIds")?.let { arr ->
+            for (i in 0 until arr.length()) enableIds.add(arr.getInt(i))
+        }
+        val disableIds = mutableSetOf<Int>()
+        options.optJSONArray("disableRuleIds")?.let { arr ->
+            for (i in 0 until arr.length()) disableIds.add(arr.getInt(i))
+        }
+        val manifestIds = registry.getExtension(extId)?.declarativeNetRequest?.rulesets?.map { it.id }?.toSet().orEmpty()
+        ruleStore.updateStaticRules(extId, rulesetId, enableIds, disableIds, manifestIds)
+        clearDecisionCache()
+        scheduleRustRebuild()
+        return JSONObject().put("status", "success")
+    }
+
+    fun getDisabledRuleIds(sender: ExtensionSender, options: JSONObject): JSONArray {
+        validateDnrPermission(sender)
+        val extId = sender.extensionId
+        val rulesetId = options.optString("rulesetId", "").trim()
+        if (rulesetId.isBlank()) {
+            throw IllegalArgumentException("rulesetId is required for getDisabledRuleIds")
+        }
+        val manifestIds = registry.getExtension(extId)?.declarativeNetRequest?.rulesets?.map { it.id }?.toSet().orEmpty()
+        val ids = ruleStore.getDisabledRuleIds(extId, rulesetId, manifestIds)
+        return JSONArray().apply { ids.forEach { put(it) } }
+    }
+
     fun getDynamicRules(sender: ExtensionSender): JSONArray {
         validateDnrPermission(sender)
         val rules = ruleStore.getDynamicRules(sender.extensionId)
@@ -155,6 +189,40 @@ class ExtensionDnrAdapter(
         clearDecisionCache()
         scheduleRustRebuild()
         return JSONObject().put("status", "success")
+    }
+
+    fun updateStaticRules(sender: ExtensionSender, options: JSONObject): JSONObject {
+        validateDnrPermission(sender)
+        val extId = sender.extensionId
+        val rulesetId = options.optString("rulesetId", "").trim()
+        if (rulesetId.isBlank()) {
+            throw IllegalArgumentException("rulesetId is required for updateStaticRules")
+        }
+        val enableIds = mutableSetOf<Int>()
+        options.optJSONArray("enableRuleIds")?.let { arr ->
+            for (i in 0 until arr.length()) enableIds.add(arr.getInt(i))
+        }
+        val disableIds = mutableSetOf<Int>()
+        options.optJSONArray("disableRuleIds")?.let { arr ->
+            for (i in 0 until arr.length()) disableIds.add(arr.getInt(i))
+        }
+        val manifestIds = registry.getExtension(extId)?.declarativeNetRequest?.rulesets?.map { it.id }?.toSet().orEmpty()
+        ruleStore.updateStaticRules(extId, rulesetId, enableIds, disableIds, manifestIds)
+        clearDecisionCache()
+        scheduleRustRebuild()
+        return JSONObject().put("status", "success")
+    }
+
+    fun getDisabledRuleIds(sender: ExtensionSender, options: JSONObject): JSONArray {
+        validateDnrPermission(sender)
+        val extId = sender.extensionId
+        val rulesetId = options.optString("rulesetId", "").trim()
+        if (rulesetId.isBlank()) {
+            throw IllegalArgumentException("rulesetId is required for getDisabledRuleIds")
+        }
+        val manifestIds = registry.getExtension(extId)?.declarativeNetRequest?.rulesets?.map { it.id }?.toSet().orEmpty()
+        val ids = ruleStore.getDisabledRuleIds(extId, rulesetId, manifestIds)
+        return JSONArray().apply { ids.forEach { put(it) } }
     }
 
     fun getSessionRules(sender: ExtensionSender): JSONArray {
@@ -283,6 +351,40 @@ class ExtensionDnrAdapter(
         clearDecisionCache()
         scheduleRustRebuild()
         return JSONObject().put("status", "success")
+    }
+
+    fun updateStaticRules(sender: ExtensionSender, options: JSONObject): JSONObject {
+        validateDnrPermission(sender)
+        val extId = sender.extensionId
+        val rulesetId = options.optString("rulesetId", "").trim()
+        if (rulesetId.isBlank()) {
+            throw IllegalArgumentException("rulesetId is required for updateStaticRules")
+        }
+        val enableIds = mutableSetOf<Int>()
+        options.optJSONArray("enableRuleIds")?.let { arr ->
+            for (i in 0 until arr.length()) enableIds.add(arr.getInt(i))
+        }
+        val disableIds = mutableSetOf<Int>()
+        options.optJSONArray("disableRuleIds")?.let { arr ->
+            for (i in 0 until arr.length()) disableIds.add(arr.getInt(i))
+        }
+        val manifestIds = registry.getExtension(extId)?.declarativeNetRequest?.rulesets?.map { it.id }?.toSet().orEmpty()
+        ruleStore.updateStaticRules(extId, rulesetId, enableIds, disableIds, manifestIds)
+        clearDecisionCache()
+        scheduleRustRebuild()
+        return JSONObject().put("status", "success")
+    }
+
+    fun getDisabledRuleIds(sender: ExtensionSender, options: JSONObject): JSONArray {
+        validateDnrPermission(sender)
+        val extId = sender.extensionId
+        val rulesetId = options.optString("rulesetId", "").trim()
+        if (rulesetId.isBlank()) {
+            throw IllegalArgumentException("rulesetId is required for getDisabledRuleIds")
+        }
+        val manifestIds = registry.getExtension(extId)?.declarativeNetRequest?.rulesets?.map { it.id }?.toSet().orEmpty()
+        val ids = ruleStore.getDisabledRuleIds(extId, rulesetId, manifestIds)
+        return JSONArray().apply { ids.forEach { put(it) } }
     }
 
     fun testMatchOutcome(sender: ExtensionSender, options: JSONObject): JSONObject {
@@ -844,7 +946,7 @@ class ExtensionDnrAdapter(
 
                     val rulesList = readRuleArrayStreaming(file, remainingRuleBudget)
                     remainingRuleBudget = (remainingRuleBudget - rulesList.size).coerceAtLeast(0)
-                    allRulesets[ruleset.id] = ruleset.enabled to rulesList
+                    allRulesets[ruleset.id] = shouldBeEnabled to rulesList
                     android.util.Log.i(
                         "ExtensionDnrAdapter",
                         "DNR_STATIC_INDEX_PARSED id=$extensionId ruleset=${ruleset.id} rules=${rulesList.size} remainingBudget=$remainingRuleBudget"

@@ -255,8 +255,8 @@ object V8WorkerBootstrap {
                         return output;
                     };
                     global.atob = global.atob || function(input) {
-                        var str = String(input).replace(/[=]+$/, '');
-                        if (str.length % 4 === 1) {
+                        var str = String(input).replace(/[\t\n\f\r ]+/g, '').replace(/[=]+$/, '');
+                        if (str.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(str)) {
                             throw new Error("'atob' failed: The string to be decoded is not correctly encoded.");
                         }
                         var output = '';
@@ -407,6 +407,38 @@ object V8WorkerBootstrap {
                                 }
                             }
                         }
+                        if (apiName === 'action.setIcon' || apiName === 'browserAction.setIcon' || apiName === 'pageAction.setIcon') {
+                            function __encodeImageData(img) {
+                                if (!img || typeof img !== 'object') return img;
+                                var w = Number(img.width || 0);
+                                var h = Number(img.height || 0);
+                                if (w > 0 && h > 0 && img.data && typeof img.data.length === 'number') {
+                                    return {
+                                        width: w,
+                                        height: h,
+                                        rgbaBase64: __uint8ToBase64(__toUint8(img.data))
+                                    };
+                                }
+                                return img;
+                            }
+                            for (var si = 0; si < normalized.length; si++) {
+                                var iconDetails = normalized[si];
+                                if (!iconDetails || typeof iconDetails !== 'object' || !iconDetails.imageData) continue;
+                                var nextDetails = {};
+                                Object.keys(iconDetails).forEach(function(k) { nextDetails[k] = iconDetails[k]; });
+                                var rawImgData = iconDetails.imageData;
+                                if (rawImgData.width > 0 && rawImgData.height > 0 && rawImgData.data) {
+                                    nextDetails.imageData = __encodeImageData(rawImgData);
+                                } else if (typeof rawImgData === 'object') {
+                                    var encodedMap = {};
+                                    Object.keys(rawImgData).forEach(function(sz) {
+                                        encodedMap[sz] = __encodeImageData(rawImgData[sz]);
+                                    });
+                                    nextDetails.imageData = encodedMap;
+                                }
+                                normalized[si] = nextDetails;
+                            }
+                        }
                         return normalized;
                     }
 
@@ -463,10 +495,10 @@ object V8WorkerBootstrap {
                             pending.serializeMs = Math.max(0, Date.now() - serStart);
                             pending.payloadBytes = payloadStr.length;
                             pending.stage = 'size_guard';
-                            if (pending.payloadBytes > 16 * 1024 * 1024) {
+                            if (pending.payloadBytes > 64 * 1024 * 1024) {
                                 throw new Error(
                                     'PAYLOAD_TOO_LARGE: ' + apiName + ' (requestId=' + reqId +
-                                    ' bytes=' + pending.payloadBytes + ' maxBytes=16777216)'
+                                    ' bytes=' + pending.payloadBytes + ' maxBytes=67108864)'
                                 );
                             }
                             if (pending.serializeMs >= 500) {
@@ -494,7 +526,7 @@ object V8WorkerBootstrap {
                                     ' requestId=' + reqId + ' bytes=' + pending.payloadBytes +
                                     ' serMs=' + pending.serializeMs + ' stage=' + pending.stage
                                 );
-                            }, 35000);
+                            }, 65000);
                             pending.stage = 'native_bridge';
                             global.__orionNativeHostBridge(apiName, reqId, payloadStr);
                             pending.stage = 'host_ipc';
@@ -1278,6 +1310,8 @@ object V8WorkerBootstrap {
                             setExtensionActionOptions: function(details, cb) { return __callHost('declarativeNetRequest.setExtensionActionOptions', [details || {}], cb); },
                             getEnabledRulesets: function(cb) { return __callHost('declarativeNetRequest.getEnabledRulesets', [], cb); },
                             updateEnabledRulesets: function(options, cb) { return __callHost('declarativeNetRequest.updateEnabledRulesets', [options || {}], cb); },
+                            updateStaticRules: function(options, cb) { return __callHost('declarativeNetRequest.updateStaticRules', [options || {}], cb); },
+                            getDisabledRuleIds: function(options, cb) { return __callHost('declarativeNetRequest.getDisabledRuleIds', [options || {}], cb); },
                             getAvailableStaticRuleCount: function(cb) { return __callHost('declarativeNetRequest.getAvailableStaticRuleCount', [], cb); },
                             testMatchOutcome: function(options, cb) { return __callHost('declarativeNetRequest.testMatchOutcome', [options || {}], cb); },
                             onRuleMatchedDebug: __createEvent('declarativeNetRequest.onRuleMatchedDebug')
@@ -1378,6 +1412,10 @@ object V8WorkerBootstrap {
                             getAll: function(cb) { return __callHost('management.getAll', [], cb); },
                             setEnabled: function(id, enabled, cb) { return __callHost('management.setEnabled', [id, enabled], cb); },
                             uninstall: function(id, options, cb) { return __callHost('management.uninstall', [id, options || {}], cb); },
+                            uninstallSelf: function(options, cb) {
+                                if (typeof options === 'function') { cb = options; options = {}; }
+                                return __callHost('management.uninstallSelf', [options || {}], cb);
+                            },
                             onInstalled: __createEvent('management.onInstalled'),
                             onUninstalled: __createEvent('management.onUninstalled'),
                             onEnabled: __createEvent('management.onEnabled'),
@@ -1548,7 +1586,10 @@ object V8WorkerBootstrap {
                             releaseKeepAwake: function() { return __callHost('power.releaseKeepAwake', []); }
                         },
                         identity: {
-                            getRedirectURL: function(path, cb) { return __callHost('identity.getRedirectURL', [path ? String(path) : ''], cb); },
+                            getRedirectURL: function(path) {
+                                var cleanPath = path ? String(path).replace(/^\/+/, '') : '';
+                                return 'https://' + String(extId || '').toLowerCase() + '.chromiumapp.org/' + cleanPath;
+                            },
                             getAuthToken: function(details, cb) { return __callHost('identity.getAuthToken', [details || {}], cb); },
                             launchWebAuthFlow: function(details, cb) { return __callHost('identity.launchWebAuthFlow', [details || {}], cb); },
                             getProfileUserInfo: function(details, cb) { return __callHost('identity.getProfileUserInfo', [details || {}], cb); },
@@ -3144,7 +3185,37 @@ object V8WorkerBootstrap {
                             userAgentData: {
                                 brands: [{ brand: 'Chromium', version: '134' }, { brand: 'Google Chrome', version: '134' }],
                                 mobile: true,
-                                platform: 'Android'
+                                platform: 'Android',
+                                getHighEntropyValues: function(hints) {
+                                    var req = Array.isArray(hints) ? hints : [];
+                                    var full = {
+                                        brands: [{ brand: 'Chromium', version: '134' }, { brand: 'Google Chrome', version: '134' }],
+                                        mobile: true,
+                                        platform: 'Android',
+                                        architecture: 'arm',
+                                        bitness: '64',
+                                        fullVersionList: [
+                                            { brand: 'Chromium', version: '134.0.6998.89' },
+                                            { brand: 'Google Chrome', version: '134.0.6998.89' }
+                                        ],
+                                        model: 'Android',
+                                        platformVersion: '14.0.0',
+                                        uaFullVersion: '134.0.6998.89',
+                                        wow64: false,
+                                        formFactors: ['Mobile']
+                                    };
+                                    var out = { brands: full.brands, mobile: full.mobile, platform: full.platform };
+                                    for (var hi = 0; hi < req.length; hi++) {
+                                        var hk = String(req[hi]);
+                                        if (Object.prototype.hasOwnProperty.call(full, hk)) {
+                                            out[hk] = full[hk];
+                                        }
+                                    }
+                                    return Promise.resolve(out);
+                                },
+                                toJSON: function() {
+                                    return { brands: this.brands, mobile: this.mobile, platform: this.platform };
+                                }
                             }
                         };
                     }
@@ -5613,14 +5684,365 @@ object V8WorkerBootstrap {
                         };
                     }
 
-                    if (typeof global.OffscreenCanvas === 'undefined') {
-                        global.OffscreenCanvas = function OffscreenCanvas() {
-                            throw new global.DOMException('OffscreenCanvas is not supported in headless V8 worker; use chrome.offscreen.createDocument().', 'NotSupportedError');
+                    if (typeof global.ImageData === 'undefined') {
+                        global.ImageData = function ImageData(arg1, arg2, arg3) {
+                            if (arg1 && typeof arg1.length === 'number') {
+                                var w = Number(arg2);
+                                var expectedPixels = arg1.length / 4;
+                                var h = arg3 !== undefined ? Number(arg3) : Math.floor(expectedPixels / w);
+                                if (!(w > 0) || !(h > 0) || arg1.length !== w * h * 4) {
+                                    throw new Error('Invalid ImageData dimensions');
+                                }
+                                this.data = arg1 instanceof Uint8ClampedArray ? arg1 : new Uint8ClampedArray(arg1);
+                                this.width = w;
+                                this.height = h;
+                            } else {
+                                var width = Number(arg1);
+                                var height = Number(arg2);
+                                if (!(width > 0) || !(height > 0)) {
+                                    throw new Error('Invalid ImageData dimensions');
+                                }
+                                this.width = width;
+                                this.height = height;
+                                this.data = new Uint8ClampedArray(width * height * 4);
+                            }
+                            this.colorSpace = 'srgb';
                         };
                     }
+
+                    function __parseCssColorRgba(colorStr, alphaMul) {
+                        var aMul = (alphaMul === undefined || alphaMul === null) ? 1 : Number(alphaMul);
+                        if (isNaN(aMul)) aMul = 1;
+                        aMul = Math.max(0, Math.min(1, aMul));
+                        var s = String(colorStr || '#000000').trim().toLowerCase();
+                        var r = 0, g = 0, b = 0, a = 255;
+                        if (s === 'transparent') { return [0, 0, 0, 0]; }
+                        if (s === 'white') { r = 255; g = 255; b = 255; }
+                        else if (s === 'red') { r = 255; }
+                        else if (s === 'green') { g = 128; }
+                        else if (s === 'blue') { b = 255; }
+                        else if (s.charAt(0) === '#') {
+                            var hex = s.slice(1);
+                            if (hex.length === 3 || hex.length === 4) {
+                                r = parseInt(hex[0] + hex[0], 16) || 0;
+                                g = parseInt(hex[1] + hex[1], 16) || 0;
+                                b = parseInt(hex[2] + hex[2], 16) || 0;
+                                if (hex.length === 4) a = parseInt(hex[3] + hex[3], 16) || 255;
+                            } else if (hex.length === 6 || hex.length === 8) {
+                                r = parseInt(hex.slice(0, 2), 16) || 0;
+                                g = parseInt(hex.slice(2, 4), 16) || 0;
+                                b = parseInt(hex.slice(4, 6), 16) || 0;
+                                if (hex.length === 8) a = parseInt(hex.slice(6, 8), 16) || 255;
+                            }
+                        } else {
+                            var m = /^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/.exec(s);
+                            if (m) {
+                                r = Math.max(0, Math.min(255, Math.round(Number(m[1]))));
+                                g = Math.max(0, Math.min(255, Math.round(Number(m[2]))));
+                                b = Math.max(0, Math.min(255, Math.round(Number(m[3]))));
+                                if (m[4] !== undefined) a = Math.max(0, Math.min(255, Math.round(Number(m[4]) * 255)));
+                            }
+                        }
+                        return [r, g, b, Math.round(a * aMul)];
+                    }
+
+                    function __scaleCropRgba(srcRgba, srcW, srcH, sx, sy, sw, sh, dstW, dstH) {
+                        var out = new Uint8ClampedArray(dstW * dstH * 4);
+                        if (!(srcW > 0) || !(srcH > 0) || !(sw > 0) || !(sh > 0) || !(dstW > 0) || !(dstH > 0)) {
+                            return out;
+                        }
+                        for (var dy = 0; dy < dstH; dy++) {
+                            var py = Math.min(srcH - 1, Math.max(0, Math.floor(sy + (dy + 0.5) * sh / dstH)));
+                            for (var dx = 0; dx < dstW; dx++) {
+                                var px = Math.min(srcW - 1, Math.max(0, Math.floor(sx + (dx + 0.5) * sw / dstW)));
+                                var sIdx = (py * srcW + px) * 4;
+                                var dIdx = (dy * dstW + dx) * 4;
+                                out[dIdx] = srcRgba[sIdx];
+                                out[dIdx + 1] = srcRgba[sIdx + 1];
+                                out[dIdx + 2] = srcRgba[sIdx + 2];
+                                out[dIdx + 3] = srcRgba[sIdx + 3];
+                            }
+                        }
+                        return out;
+                    }
+
                     if (typeof global.ImageBitmap === 'undefined') {
-                        global.ImageBitmap = function ImageBitmap() {
-                            throw new global.DOMException('ImageBitmap is not supported in headless V8 worker; use chrome.offscreen.createDocument().', 'NotSupportedError');
+                        global.ImageBitmap = function ImageBitmap(width, height, rgba) {
+                            this._width = Math.max(0, width | 0);
+                            this._height = Math.max(0, height | 0);
+                            this._rgba = rgba ? (rgba instanceof Uint8ClampedArray ? rgba : new Uint8ClampedArray(rgba))
+                                : new Uint8ClampedArray(this._width * this._height * 4);
+                            this._closed = false;
+                        };
+                        Object.defineProperty(global.ImageBitmap.prototype, 'width', {
+                            get: function() { return this._closed ? 0 : this._width; }
+                        });
+                        Object.defineProperty(global.ImageBitmap.prototype, 'height', {
+                            get: function() { return this._closed ? 0 : this._height; }
+                        });
+                        global.ImageBitmap.prototype.close = function() {
+                            this._closed = true;
+                            this._rgba = new Uint8ClampedArray(0);
+                        };
+                    }
+
+                    if (typeof global.createImageBitmap === 'undefined') {
+                        global.createImageBitmap = function createImageBitmap(image) {
+                            var args = Array.prototype.slice.call(arguments, 1);
+                            var hasCrop = args.length >= 4 && typeof args[0] === 'number' && typeof args[1] === 'number' &&
+                                typeof args[2] === 'number' && typeof args[3] === 'number';
+                            var opts = (hasCrop ? args[4] : args[0]) || {};
+
+                            function finishBitmap(srcW, srcH, srcRgba) {
+                                var sx = hasCrop ? args[0] : 0;
+                                var sy = hasCrop ? args[1] : 0;
+                                var sw = hasCrop ? args[2] : srcW;
+                                var sh = hasCrop ? args[3] : srcH;
+                                var dstW = Number(opts.resizeWidth) > 0 ? Math.round(Number(opts.resizeWidth)) : Math.max(1, Math.round(Math.abs(sw)));
+                                var dstH = Number(opts.resizeHeight) > 0 ? Math.round(Number(opts.resizeHeight)) : Math.max(1, Math.round(Math.abs(sh)));
+                                var finalRgba = (sx === 0 && sy === 0 && sw === srcW && sh === srcH && dstW === srcW && dstH === srcH)
+                                    ? new Uint8ClampedArray(srcRgba)
+                                    : __scaleCropRgba(srcRgba, srcW, srcH, sx, sy, sw, sh, dstW, dstH);
+                                return new global.ImageBitmap(dstW, dstH, finalRgba);
+                            }
+
+                            if (!image) {
+                                return Promise.reject(new TypeError('createImageBitmap requires a valid image source'));
+                            }
+                            if (image instanceof global.ImageBitmap) {
+                                if (image._closed) {
+                                    return Promise.reject(new global.DOMException('ImageBitmap is closed.', 'InvalidStateError'));
+                                }
+                                return Promise.resolve(finishBitmap(image._width, image._height, image._rgba));
+                            }
+                            if (image instanceof global.ImageData || (image.data && typeof image.width === 'number' && typeof image.height === 'number')) {
+                                return Promise.resolve(finishBitmap(image.width, image.height, __toUint8(image.data)));
+                            }
+                            if (image._rgba && typeof image.width === 'number' && typeof image.height === 'number') {
+                                return Promise.resolve(finishBitmap(image.width, image.height, image._rgba));
+                            }
+                            var bytes = null;
+                            if (image instanceof global.Blob) {
+                                bytes = image._bytes;
+                            } else if (image instanceof ArrayBuffer || ArrayBuffer.isView(image)) {
+                                bytes = __toUint8(image);
+                            }
+                            if (bytes) {
+                                var b64 = __uint8ToBase64(bytes);
+                                return __callHost('runtime.decodeImageBitmap', [b64]).then(function(res) {
+                                    var decoded = __base64ToUint8(res.rgbaBase64 || '');
+                                    return finishBitmap(Number(res.width || 1), Number(res.height || 1), decoded);
+                                });
+                            }
+                            return Promise.reject(new global.DOMException('Unsupported createImageBitmap source.', 'NotSupportedError'));
+                        };
+                    }
+
+                    if (typeof global.OffscreenCanvas === 'undefined') {
+                        global.OffscreenCanvas = function OffscreenCanvas(width, height) {
+                            this._width = Math.max(0, Math.round(Number(width) || 0));
+                            this._height = Math.max(0, Math.round(Number(height) || 0));
+                            this._rgba = new Uint8ClampedArray(this._width * this._height * 4);
+                            this._ctx2d = null;
+                        };
+                        Object.defineProperty(global.OffscreenCanvas.prototype, 'width', {
+                            get: function() { return this._width; },
+                            set: function(v) {
+                                this._width = Math.max(0, Math.round(Number(v) || 0));
+                                this._rgba = new Uint8ClampedArray(this._width * this._height * 4);
+                            }
+                        });
+                        Object.defineProperty(global.OffscreenCanvas.prototype, 'height', {
+                            get: function() { return this._height; },
+                            set: function(v) {
+                                this._height = Math.max(0, Math.round(Number(v) || 0));
+                                this._rgba = new Uint8ClampedArray(this._width * this._height * 4);
+                            }
+                        });
+                        global.OffscreenCanvas.prototype.getContext = function(type) {
+                            if (type !== '2d') return null;
+                            if (this._ctx2d) return this._ctx2d;
+                            var canvas = this;
+                            var stateStack = [];
+                            var state = {
+                                fillStyle: '#000000',
+                                strokeStyle: '#000000',
+                                lineWidth: 1,
+                                globalAlpha: 1,
+                                globalCompositeOperation: 'source-over',
+                                font: '10px sans-serif',
+                                textAlign: 'start',
+                                textBaseline: 'alphabetic',
+                                imageSmoothingEnabled: true,
+                                tx: 0, ty: 0, sx: 1, sy: 1
+                            };
+                            var currentPath = null;
+                            var ctx = {
+                                canvas: canvas,
+                                save: function() { stateStack.push(Object.assign({}, state)); },
+                                restore: function() { if (stateStack.length > 0) state = stateStack.pop(); },
+                                translate: function(x, y) { state.tx += Number(x) || 0; state.ty += Number(y) || 0; },
+                                scale: function(x, y) { state.sx *= Number(x) || 1; state.sy *= Number(y) || 1; },
+                                rotate: function() {},
+                                setTransform: function(a, b, c, d, e, f) {
+                                    state.sx = Number(a) || 1; state.sy = Number(d) || 1;
+                                    state.tx = Number(e) || 0; state.ty = Number(f) || 0;
+                                },
+                                resetTransform: function() { state.tx = 0; state.ty = 0; state.sx = 1; state.sy = 1; },
+                                clearRect: function(x, y, w, h) {
+                                    var cw = canvas._width, ch = canvas._height;
+                                    var x0 = Math.max(0, Math.floor(Number(x) + state.tx));
+                                    var y0 = Math.max(0, Math.floor(Number(y) + state.ty));
+                                    var x1 = Math.min(cw, Math.ceil(Number(x) + state.tx + Number(w)));
+                                    var y1 = Math.min(ch, Math.ceil(Number(y) + state.ty + Number(h)));
+                                    for (var py = y0; py < y1; py++) {
+                                        for (var px = x0; px < x1; px++) {
+                                            var idx = (py * cw + px) * 4;
+                                            canvas._rgba[idx] = 0; canvas._rgba[idx + 1] = 0;
+                                            canvas._rgba[idx + 2] = 0; canvas._rgba[idx + 3] = 0;
+                                        }
+                                    }
+                                },
+                                fillRect: function(x, y, w, h) {
+                                    var col = __parseCssColorRgba(ctx.fillStyle, ctx.globalAlpha);
+                                    var cw = canvas._width, ch = canvas._height;
+                                    var x0 = Math.max(0, Math.floor(Number(x) * state.sx + state.tx));
+                                    var y0 = Math.max(0, Math.floor(Number(y) * state.sy + state.ty));
+                                    var x1 = Math.min(cw, Math.ceil((Number(x) + Number(w)) * state.sx + state.tx));
+                                    var y1 = Math.min(ch, Math.ceil((Number(y) + Number(h)) * state.sy + state.ty));
+                                    for (var py = y0; py < y1; py++) {
+                                        for (var px = x0; px < x1; px++) {
+                                            var idx = (py * cw + px) * 4;
+                                            canvas._rgba[idx] = col[0]; canvas._rgba[idx + 1] = col[1];
+                                            canvas._rgba[idx + 2] = col[2]; canvas._rgba[idx + 3] = col[3];
+                                        }
+                                    }
+                                },
+                                strokeRect: function() {},
+                                beginPath: function() { currentPath = []; },
+                                closePath: function() {},
+                                moveTo: function(x, y) { if (currentPath) currentPath.push({ op: 'M', x: x, y: y }); },
+                                lineTo: function(x, y) { if (currentPath) currentPath.push({ op: 'L', x: x, y: y }); },
+                                rect: function(x, y, w, h) { currentPath = [{ op: 'R', x: x, y: y, w: w, h: h }]; },
+                                arc: function(cx, cy, r) {
+                                    currentPath = [{ op: 'R', x: cx - r, y: cy - r, w: r * 2, h: r * 2 }];
+                                },
+                                fill: function() {
+                                    if (!currentPath || currentPath.length === 0) return;
+                                    var p = currentPath[0];
+                                    if (p.op === 'R') ctx.fillRect(p.x, p.y, p.w, p.h);
+                                },
+                                stroke: function() {},
+                                clip: function() {},
+                                fillText: function() {},
+                                strokeText: function() {},
+                                measureText: function(text) { return { width: String(text || '').length * 6 }; },
+                                createImageData: function(w, h) { return new global.ImageData(w, h); },
+                                getImageData: function(sx, sy, sw, sh) {
+                                    var x = Math.round(Number(sx) || 0);
+                                    var y = Math.round(Number(sy) || 0);
+                                    var w = Math.max(1, Math.round(Number(sw) || 0));
+                                    var h = Math.max(1, Math.round(Number(sh) || 0));
+                                    var out = new Uint8ClampedArray(w * h * 4);
+                                    var cw = canvas._width, ch = canvas._height;
+                                    for (var py = 0; py < h; py++) {
+                                        var syy = y + py;
+                                        if (syy < 0 || syy >= ch) continue;
+                                        for (var px = 0; px < w; px++) {
+                                            var sxx = x + px;
+                                            if (sxx < 0 || sxx >= cw) continue;
+                                            var sIdx = (syy * cw + sxx) * 4;
+                                            var dIdx = (py * w + px) * 4;
+                                            out[dIdx] = canvas._rgba[sIdx];
+                                            out[dIdx + 1] = canvas._rgba[sIdx + 1];
+                                            out[dIdx + 2] = canvas._rgba[sIdx + 2];
+                                            out[dIdx + 3] = canvas._rgba[sIdx + 3];
+                                        }
+                                    }
+                                    return new global.ImageData(out, w, h);
+                                },
+                                putImageData: function(imgData, dx, dy) {
+                                    if (!imgData || !imgData.data) return;
+                                    var w = imgData.width | 0, h = imgData.height | 0;
+                                    var x0 = Math.round(Number(dx) || 0), y0 = Math.round(Number(dy) || 0);
+                                    var cw = canvas._width, ch = canvas._height;
+                                    for (var py = 0; py < h; py++) {
+                                        var dstY = y0 + py;
+                                        if (dstY < 0 || dstY >= ch) continue;
+                                        for (var px = 0; px < w; px++) {
+                                            var dstX = x0 + px;
+                                            if (dstX < 0 || dstX >= cw) continue;
+                                            var sIdx = (py * w + px) * 4;
+                                            var dIdx = (dstY * cw + dstX) * 4;
+                                            canvas._rgba[dIdx] = imgData.data[sIdx];
+                                            canvas._rgba[dIdx + 1] = imgData.data[sIdx + 1];
+                                            canvas._rgba[dIdx + 2] = imgData.data[sIdx + 2];
+                                            canvas._rgba[dIdx + 3] = imgData.data[sIdx + 3];
+                                        }
+                                    }
+                                },
+                                drawImage: function(img) {
+                                    if (!img || !img._rgba) return;
+                                    var srcW = img._width || img.width || 0;
+                                    var srcH = img._height || img.height || 0;
+                                    if (!(srcW > 0) || !(srcH > 0)) return;
+                                    var sx = 0, sy = 0, sw = srcW, sh = srcH;
+                                    var dx = 0, dy = 0, dw = srcW, dh = srcH;
+                                    if (arguments.length === 3) {
+                                        dx = Number(arguments[1]) || 0; dy = Number(arguments[2]) || 0;
+                                    } else if (arguments.length === 5) {
+                                        dx = Number(arguments[1]) || 0; dy = Number(arguments[2]) || 0;
+                                        dw = Number(arguments[3]) || srcW; dh = Number(arguments[4]) || srcH;
+                                    } else if (arguments.length >= 9) {
+                                        sx = Number(arguments[1]) || 0; sy = Number(arguments[2]) || 0;
+                                        sw = Number(arguments[3]) || srcW; sh = Number(arguments[4]) || srcH;
+                                        dx = Number(arguments[5]) || 0; dy = Number(arguments[6]) || 0;
+                                        dw = Number(arguments[7]) || sw; dh = Number(arguments[8]) || sh;
+                                    }
+                                    var tx = Math.round(dx * state.sx + state.tx);
+                                    var ty = Math.round(dy * state.sy + state.ty);
+                                    var tw = Math.max(1, Math.round(dw * state.sx));
+                                    var th = Math.max(1, Math.round(dh * state.sy));
+                                    var scaled = __scaleCropRgba(img._rgba, srcW, srcH, sx, sy, sw, sh, tw, th);
+                                    var alphaMul = Math.max(0, Math.min(1, Number(ctx.globalAlpha)));
+                                    var cw = canvas._width, ch = canvas._height;
+                                    for (var py = 0; py < th; py++) {
+                                        var dstY = ty + py;
+                                        if (dstY < 0 || dstY >= ch) continue;
+                                        for (var px = 0; px < tw; px++) {
+                                            var dstX = tx + px;
+                                            if (dstX < 0 || dstX >= cw) continue;
+                                            var sIdx = (py * tw + px) * 4;
+                                            var dIdx = (dstY * cw + dstX) * 4;
+                                            var sa = (scaled[sIdx + 3] / 255) * alphaMul;
+                                            if (sa <= 0) continue;
+                                            var da = canvas._rgba[dIdx + 3] / 255;
+                                            var outA = sa + da * (1 - sa);
+                                            if (outA <= 0) continue;
+                                            canvas._rgba[dIdx] = Math.round((scaled[sIdx] * sa + canvas._rgba[dIdx] * da * (1 - sa)) / outA);
+                                            canvas._rgba[dIdx + 1] = Math.round((scaled[sIdx + 1] * sa + canvas._rgba[dIdx + 1] * da * (1 - sa)) / outA);
+                                            canvas._rgba[dIdx + 2] = Math.round((scaled[sIdx + 2] * sa + canvas._rgba[dIdx + 2] * da * (1 - sa)) / outA);
+                                            canvas._rgba[dIdx + 3] = Math.round(outA * 255);
+                                        }
+                                    }
+                                }
+                            };
+                            ['fillStyle','strokeStyle','lineWidth','globalAlpha','globalCompositeOperation','font','textAlign','textBaseline','imageSmoothingEnabled'].forEach(function(prop) {
+                                Object.defineProperty(ctx, prop, {
+                                    get: function() { return state[prop]; },
+                                    set: function(val) { state[prop] = val; }
+                                });
+                            });
+                            this._ctx2d = ctx;
+                            return ctx;
+                        };
+                        global.OffscreenCanvas.prototype.transferToImageBitmap = function() {
+                            var copy = new Uint8ClampedArray(this._rgba);
+                            return new global.ImageBitmap(this._width, this._height, copy);
+                        };
+                        global.OffscreenCanvas.prototype.convertToBlob = function(options) {
+                            var type = (options && options.type) ? String(options.type) : 'image/png';
+                            return Promise.resolve(new global.Blob([this._rgba], { type: type }));
                         };
                     }
 
@@ -5744,10 +6166,44 @@ object V8WorkerBootstrap {
                                 __callHost('runtime.keepalive', ['endMessageResponse', keepaliveHandle]);
                             };
 
-                            var asyncExpected = targetMsgEvent._dispatch(message, sender, sendResponse);
+                            var msgListeners = typeof targetMsgEvent._getListeners === 'function' ? targetMsgEvent._getListeners() : [];
+                            if (msgListeners.length === 0) {
+                                if (callbackId) {
+                                    __callHost('runtime.noReceiver', [callbackId]);
+                                }
+                                return false;
+                            }
+
+                            var asyncExpected = false;
+                            var pendingPromises = 0;
+                            for (var mi = 0; mi < msgListeners.length; mi++) {
+                                try {
+                                    var mRes = msgListeners[mi](message, sender, sendResponse);
+                                    if (mRes === true) {
+                                        asyncExpected = true;
+                                    } else if (mRes && typeof mRes.then === 'function') {
+                                        asyncExpected = true;
+                                        pendingPromises++;
+                                        Promise.resolve(mRes).then(function(val) {
+                                            pendingPromises--;
+                                            if (!responseSent && (val !== undefined || pendingPromises === 0)) {
+                                                sendResponse(val !== undefined ? val : null);
+                                            }
+                                        }, function(err) {
+                                            pendingPromises--;
+                                            console.error('Async runtime.onMessage listener rejected:', err);
+                                            if (!responseSent && pendingPromises === 0) {
+                                                sendResponse(null);
+                                            }
+                                        });
+                                    }
+                                } catch (mErr) {
+                                    console.error('runtime.onMessage listener error:', mErr);
+                                }
+                            }
                             if (asyncExpected) {
                                 __callHost('runtime.keepalive', ['startMessageResponse', keepaliveHandle, 'onMessageAsync']);
-                            } else if (callbackId && !responseSent && targetMsgEvent.hasListeners()) {
+                            } else if (callbackId && !responseSent) {
                                 sendResponse(null);
                             }
                             return asyncExpected;

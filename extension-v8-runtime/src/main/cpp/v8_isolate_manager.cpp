@@ -279,7 +279,7 @@ bool V8IsolateManager::ExecuteScript(const std::string& extensionId, int generat
 bool V8IsolateManager::ExecuteScriptFile(const std::string& extensionId, int generationId, const std::string& relativePath) {
     auto worker = FindWorker(extensionId, generationId);
     if (!worker) return false;
-    ScopedKiwiExecutionGuard guard(extensionId, worker->generationId, "ExecuteScriptFile", 35000ULL);
+    ScopedKiwiExecutionGuard guard(extensionId, worker->generationId, "ExecuteScriptFile", 90000ULL);
     std::lock_guard<std::recursive_mutex> lock(worker->workerMutex);
     if (worker->disposed.load(std::memory_order_acquire) || !worker->context) return false;
     bool ok = worker->context->ExecuteScriptFile(relativePath);
@@ -297,7 +297,7 @@ bool V8IsolateManager::ExecuteScriptFile(const std::string& extensionId, int gen
 bool V8IsolateManager::ExecuteScriptWithResult(const std::string& extensionId, int generationId, const std::string& scriptContent, std::string* resultJson) {
     auto worker = FindWorker(extensionId, generationId);
     if (!worker) return false;
-    ScopedKiwiExecutionGuard guard(extensionId, worker->generationId, "ExecuteScript", 30000ULL);
+    ScopedKiwiExecutionGuard guard(extensionId, worker->generationId, "ExecuteScript", 90000ULL);
     std::lock_guard<std::recursive_mutex> lock(worker->workerMutex);
     if (worker->disposed.load(std::memory_order_acquire) || !worker->context) return false;
     bool ok = worker->context->ExecuteScriptWithResult(scriptContent, resultJson);
@@ -338,7 +338,7 @@ bool V8IsolateManager::DispatchEvent(const std::string& extensionId, int generat
         DispatchEventHandled(extensionId, generationId, eventName, false);
         return false;
     }
-    ScopedKiwiExecutionGuard guard(extensionId, worker->generationId, "DispatchEvent", 15000ULL);
+    ScopedKiwiExecutionGuard guard(extensionId, worker->generationId, "DispatchEvent", 60000ULL);
     std::lock_guard<std::recursive_mutex> lock(worker->workerMutex);
     if (worker->disposed.load(std::memory_order_acquire) || !worker->context) {
         DispatchEventHandled(extensionId, generationId, eventName, false);
@@ -353,7 +353,7 @@ bool V8IsolateManager::DispatchEvent(const std::string& extensionId, int generat
 bool V8IsolateManager::FireTimer(const std::string& extensionId, int generationId, int timerId) {
     auto worker = FindWorker(extensionId, generationId);
     if (!worker) return false;
-    ScopedKiwiExecutionGuard guard(extensionId, worker->generationId, "FireTimer", 15000ULL);
+    ScopedKiwiExecutionGuard guard(extensionId, worker->generationId, "FireTimer", 60000ULL);
     std::lock_guard<std::recursive_mutex> lock(worker->workerMutex);
     if (worker->disposed.load(std::memory_order_acquire) || !worker->context) return false;
     return worker->context->FireTimer(timerId);
@@ -365,7 +365,7 @@ bool V8IsolateManager::ResolveHostCall(const std::string& extensionId, int gener
         LOGE("ResolveHostCall dropped (worker not found) ext=%s gen=%d req=%s", extensionId.c_str(), generationId, requestId.c_str());
         return false;
     }
-    ScopedKiwiExecutionGuard guard(extensionId, worker->generationId, "ResolveHostCall", 15000ULL);
+    ScopedKiwiExecutionGuard guard(extensionId, worker->generationId, "ResolveHostCall", 60000ULL);
     std::lock_guard<std::recursive_mutex> lock(worker->workerMutex);
     if (worker->disposed.load(std::memory_order_acquire) || !worker->context) {
         LOGE("ResolveHostCall dropped (worker disposed/no context) ext=%s gen=%d req=%s", extensionId.c_str(), generationId, requestId.c_str());

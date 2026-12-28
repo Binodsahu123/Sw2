@@ -131,12 +131,17 @@ data class DnrRule(
 data class ExtensionRulesBundle(
     val sessionRules: List<DnrRule> = emptyList(),
     val dynamicRules: List<DnrRule> = emptyList(),
-    val staticRulesets: Map<String, Pair<Boolean, List<DnrRule>>> = emptyMap()
+    val staticRulesets: Map<String, Pair<Boolean, List<DnrRule>>> = emptyMap(),
+    val disabledStaticRuleIds: Map<String, Set<Int>> = emptyMap()
 ) {
     fun ruleCount(): Int {
         var count = sessionRules.size + dynamicRules.size
-        staticRulesets.values.forEach { (enabled, rules) ->
-            if (enabled) count += rules.size
+        staticRulesets.forEach { (rulesetId, pair) ->
+            val (enabled, rules) = pair
+            if (enabled) {
+                val disabled = disabledStaticRuleIds[rulesetId]
+                count += if (disabled.isNullOrEmpty()) rules.size else rules.count { it.id !in disabled }
+            }
         }
         return count
     }
@@ -144,8 +149,18 @@ data class ExtensionRulesBundle(
     inline fun forEachRuleWithSource(action: (DnrRule, DnrRuleSource) -> Unit) {
         sessionRules.forEach { action(it, DnrRuleSource.SESSION) }
         dynamicRules.forEach { action(it, DnrRuleSource.DYNAMIC) }
-        staticRulesets.values.forEach { (enabled, rules) ->
-            if (enabled) rules.forEach { action(it, DnrRuleSource.STATIC) }
+        staticRulesets.forEach { (rulesetId, pair) ->
+            val (enabled, rules) = pair
+            if (enabled) {
+                val disabled = disabledStaticRuleIds[rulesetId]
+                if (disabled.isNullOrEmpty()) {
+                    rules.forEach { action(it, DnrRuleSource.STATIC) }
+                } else {
+                    rules.forEach { rule ->
+                        if (rule.id !in disabled) action(rule, DnrRuleSource.STATIC)
+                    }
+                }
+            }
         }
     }
 }

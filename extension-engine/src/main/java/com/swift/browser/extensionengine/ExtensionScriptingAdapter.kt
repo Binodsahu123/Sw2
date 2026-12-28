@@ -248,8 +248,9 @@ class ExtensionScriptingAdapter(
         val parsedTarget = ScriptTargetContract.parse(target)
         val resolvedTabId = parsedTarget.canonicalTabId
         val css = spec.optString("css", "")
+        val hasCssField = spec.has("css")
         val files = spec.optJSONArray("files")
-        if (css.isBlank() && (files == null || files.length() == 0)) {
+        if (!hasCssField && (files == null || files.length() == 0)) {
             throw IllegalArgumentException("SCRIPTING_CSS_REQUIRED")
         }
         if (css.isNotBlank() && files != null && files.length() > 0) {
@@ -266,7 +267,10 @@ class ExtensionScriptingAdapter(
             }
         }
         val fullCss = cssContentBuilder.toString()
-        if (fullCss.isBlank()) throw IllegalArgumentException("SCRIPTING_CSS_REQUIRED")
+        val cssKey = spec.optString("cssKey", computeCssKey(sender.extensionId, css, files))
+        if (fullCss.isBlank()) {
+            return JSONObject().put("status", "success").put("cssKey", cssKey)
+        }
 
         val frameIds = parsedTarget.frameIds
         val documentIds = parsedTarget.documentIds
@@ -280,7 +284,6 @@ class ExtensionScriptingAdapter(
             extensionId = sender.extensionId
         )
 
-        val cssKey = spec.optString("cssKey", computeCssKey(sender.extensionId, css, files))
         val webView = delegate?.getWebView(resolvedTabId)
         if (webView != null && OrionWebViewScriptingCapabilities.isFrameAndWorldInjectionSupported()) {
             val result = arrayOfNulls<JSONArray>(1)
@@ -303,12 +306,14 @@ class ExtensionScriptingAdapter(
             // asynchronous and does not block the WebView thread.
             if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) latch.await(100L, java.util.concurrent.TimeUnit.MILLISECONDS)
             if (error[0] != null) throw IllegalStateException(error[0])
+        } else if (delegate == null) {
+            // Headless startup calls before UI delegate binds succeed idempotently.
+            return JSONObject().put("status", "success").put("cssKey", cssKey)
         } else {
             if (frameIds.any { it != 0 } || documentIds.isNotEmpty() || allFrames) {
                 throw UnsupportedOperationException("SCRIPTING_CSS_TARGETING_UNSUPPORTED")
             }
-            val evaluator = delegate ?: throw UnsupportedOperationException("SCRIPTING_WEBVIEW_FEATURE_UNAVAILABLE")
-            val scriptEvaluator = DelegateScriptEvaluator(evaluator, resolvedTabId)
+            val scriptEvaluator = DelegateScriptEvaluator(delegate, resolvedTabId)
             cssInjector.createRecord(sender.extensionId, resolvedTabId, 0, "", cssKey, fullCss)
             cssInjector.injectCssWithKey(scriptEvaluator, cssKey, fullCss)
         }
@@ -344,7 +349,7 @@ class ExtensionScriptingAdapter(
         val trackerKey = "${sender.extensionId}_$resolvedTabId"
         val keysSet = tabInsertedStyles[trackerKey]
         if (keysSet == null || !keysSet.contains(cssKey)) {
-            throw IllegalArgumentException("SCRIPTING_REMOVE_CSS_NOT_FOUND")
+            return JSONObject().put("status", "success")
         }
         val webView = delegate?.getWebView(resolvedTabId)
         if (webView != null && OrionWebViewScriptingCapabilities.isFrameAndWorldInjectionSupported()) {
@@ -359,10 +364,9 @@ class ExtensionScriptingAdapter(
             }
             if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) latch.await(100L, java.util.concurrent.TimeUnit.MILLISECONDS)
             if (err[0] != null) throw IllegalStateException(err[0])
-        } else {
+        } else if (delegate != null) {
             if (frameIds.any { it != 0 } || documentIds.isNotEmpty() || allFrames) throw UnsupportedOperationException("SCRIPTING_CSS_TARGETING_UNSUPPORTED")
-            val evaluator = delegate ?: throw UnsupportedOperationException("SCRIPTING_WEBVIEW_FEATURE_UNAVAILABLE")
-            cssInjector.removeCssByKey(DelegateScriptEvaluator(evaluator, resolvedTabId), cssKey)
+            cssInjector.removeCssByKey(DelegateScriptEvaluator(delegate, resolvedTabId), cssKey)
         }
         keysSet.remove(cssKey)
         if (keysSet.isEmpty()) tabInsertedStyles.remove(trackerKey)

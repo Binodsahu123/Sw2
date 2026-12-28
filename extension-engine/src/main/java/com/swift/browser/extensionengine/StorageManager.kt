@@ -55,6 +55,16 @@ class StorageManager(
         throw IllegalArgumentException("UNSUPPORTED_BY_ORION")
     }
 
+    private fun managedFallbackResult(keys: Any?): JSONObject {
+        val result = JSONObject()
+        if (keys is JSONObject) {
+            for (k in keys.keys()) {
+                result.put(k, keys.get(k))
+            }
+        }
+        return result
+    }
+
     private fun getManagedStorage(extensionId: String, keys: Any?): JSONObject {
         val ctx = context ?: throw IllegalArgumentException("MANAGED_STORAGE_UNAVAILABLE")
         val reg = registry ?: throw IllegalArgumentException("MANAGED_STORAGE_UNAVAILABLE")
@@ -64,13 +74,13 @@ class StorageManager(
         val storageObj = manifest.optJSONObject("storage")
         val schemaPath = storageObj?.optString("managed_schema")
         if (schemaPath.isNullOrBlank()) {
-            throw IllegalArgumentException("MANAGED_STORAGE_UNAVAILABLE")
+            return managedFallbackResult(keys)
         }
 
         val extensionDir = ExtensionDirectoryResolver.getExtensionDir(ctx, extensionId, ext.name)
         val schemaFile = ExtensionDirectoryResolver.findFileCaseInsensitive(extensionDir, schemaPath)
         if (schemaFile == null || !schemaFile.exists()) {
-            throw IllegalArgumentException("MANAGED_STORAGE_UNAVAILABLE")
+            return managedFallbackResult(keys)
         }
 
         try {
@@ -83,11 +93,11 @@ class StorageManager(
         val schemaJson = try {
             JSONObject(schemaContent)
         } catch (e: Exception) {
-            throw IllegalArgumentException("MANAGED_STORAGE_UNAVAILABLE")
+            return managedFallbackResult(keys)
         }
 
         if (schemaJson.optString("type") != "object") {
-            throw IllegalArgumentException("MANAGED_STORAGE_UNAVAILABLE")
+            return managedFallbackResult(keys)
         }
 
         val restrictionsManager = ctx.getSystemService(Context.RESTRICTIONS_SERVICE) as? android.content.RestrictionsManager

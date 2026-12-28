@@ -115,7 +115,7 @@ class RuntimeBridge(
 ) : MessageListener, PortConnectionListener {
 
     companion object {
-        private const val MAX_FETCH_RESPONSE_BYTES = 10 * 1024 * 1024 // 10 MB safety cap
+        private const val MAX_FETCH_RESPONSE_BYTES = 32 * 1024 * 1024 // 32 MB safety cap
         private const val API_BRIDGE_TIMEOUT_MS = 35_000L
         private val activeExtensionContexts = ConcurrentHashMap<String, WeakReference<RuntimeBridge>>()
 
@@ -770,6 +770,18 @@ class RuntimeBridge(
                 messageBus.broadcastResponse(extensionId, targetCallbackId, responseData)
                 sendSuccessResponse(callbackId, JSONObject().put("status", "ok"))
             }
+            "runtime.noReceiver" -> {
+                val targetCallbackId = args.optString(0, "")
+                if (targetCallbackId.isNotBlank()) {
+                    messageRouter?.scheduleNoReceiver(extensionId, targetCallbackId)
+                    messageBus.broadcastResponse(
+                        extensionId,
+                        targetCallbackId,
+                        JSONObject().put("__orionNoReceiver", true)
+                    )
+                }
+                sendSuccessResponse(callbackId, JSONObject().put("status", "ok"))
+            }
             "tabs.sendMessage" -> {
                 val targetTabIdRaw = args.opt(0)
                 val rawMsg = args.opt(1)
@@ -1111,6 +1123,10 @@ class RuntimeBridge(
             return res?.extensionId
         }
 
+    override fun canReceiveTabMessage(targetTabId: String): Boolean {
+        return ownExtensionId == null && tabId != null && tabId == targetTabId && webView != null
+    }
+
     override fun onStructuredMessageReceived(
         sender: ExtensionSender,
         message: JSONObject,
@@ -1193,9 +1209,17 @@ class RuntimeBridge(
                 val targetExtToPass = JSONObject.quote(resolvedTargetExtId)
 
                 view.evaluateJavascript(
-                    "if(window._extOnMessage) { window._extOnMessage($targetExtToPass, $msgStr, $senderJson, $cbParam); }",
-                    null
-                )
+                    "(function(){ if(typeof window._extOnMessage !== 'function'){ return 'NO_HANDLER'; } return window._extOnMessage($targetExtToPass, $msgStr, $senderJson, $cbParam); })()"
+                ) { evalRes ->
+                    if (callbackId != null && (evalRes == null || evalRes == "\"NO_HANDLER\"" || evalRes == "\"NO_LISTENER\"" || evalRes == "null")) {
+                        messageBus.broadcastResponse(
+                            resolvedTargetExtId,
+                            callbackId,
+                            JSONObject().put("__orionNoReceiver", true)
+                        )
+                        messageRouter?.scheduleNoReceiver(resolvedTargetExtId, callbackId)
+                    }
+                }
             } catch (e: Exception) {
                 e.printStackTrace()
             }

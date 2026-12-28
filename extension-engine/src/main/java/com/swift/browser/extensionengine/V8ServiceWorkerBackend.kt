@@ -39,7 +39,7 @@ class V8ServiceWorkerBackend(
 
     companion object {
         private const val TAG = "OrionV8"
-        private const val MAX_WORKER_FETCH_BYTES = 16L * 1024L * 1024L
+        private const val MAX_WORKER_FETCH_BYTES = 64L * 1024L * 1024L
         // Kiwi-style OS architecture: zero size threshold — ANY disk-backed extension
         // (10 KB, 0.5 MB, 1 MB, or 50 MB) is streamed directly in native C++ inside :v8worker.
         private const val DISK_STREAM_SCRIPT_THRESHOLD_BYTES = 0L
@@ -296,10 +296,10 @@ class V8ServiceWorkerBackend(
                 OkHttpClient.Builder()
                     .followRedirects(false)
                     .followSslRedirects(false)
-                    .connectTimeout(10, TimeUnit.SECONDS)
-                    .writeTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(20, TimeUnit.SECONDS)
-                    .callTimeout(25, TimeUnit.SECONDS)
+                    .connectTimeout(15, TimeUnit.SECONDS)
+                    .writeTimeout(30, TimeUnit.SECONDS)
+                    .readTimeout(45, TimeUnit.SECONDS)
+                    .callTimeout(55, TimeUnit.SECONDS)
                     .pingInterval(15, TimeUnit.SECONDS)
             ).build()
         )
@@ -1195,14 +1195,20 @@ class V8ServiceWorkerBackend(
         ) {
             return
         }
-        // ExtensionMessageRouter sends a structured transport envelope. Unwrap it once at
-        // the V8 backend boundary so extension code receives the same message object as Chrome.
-        val deliveredMessage = if (message.has("__payload__")) {
-            message.optJSONObject("__payload__") ?: message.opt("__payload__")
+        val unwrappedMessage = if (message.has("__payload__")) {
+            message.opt("__payload__")
         } else if (message.has("__payload")) {
-            message.optJSONObject("__payload") ?: message.opt("__payload")
+            message.opt("__payload")
         } else {
             message
+        }
+        val deliveredMessage = if (unwrappedMessage is JSONObject &&
+            unwrappedMessage.optBoolean("__is_wrapped__", false) &&
+            unwrappedMessage.has("value")
+        ) {
+            unwrappedMessage.opt("value")
+        } else {
+            unwrappedMessage
         }
         val effectiveSenderId = structuredSender?.extensionId?.takeIf { it.isNotBlank() }
             ?: message.optString("__senderExtensionId__", message.optString("__senderExtensionId", targetExtId))
@@ -1503,7 +1509,7 @@ class V8ServiceWorkerBackend(
             eventName.startsWith("sessions.") -> "sessions"
             eventName.startsWith("tabGroups.") -> "tabGroups"
             eventName.startsWith("topSites.") -> "topSites"
-            eventName.startsWith("commands.") -> "commands"
+            eventName.startsWith("commands.") -> null
             eventName.startsWith("tts.") -> "tts"
             eventName.startsWith("omnibox.") -> null
             eventName.startsWith("tabs.") -> null
@@ -1742,6 +1748,23 @@ class V8ServiceWorkerBackend(
             return
         }
 
+        // 2b. Fast receiving-end-does-not-exist signal from V8 listener dispatch
+        if (apiName == "runtime.noReceiver") {
+            val callbackId = args.optString(0, "").trim()
+            if (callbackId.isNotBlank()) {
+                val worker = serviceWorkerRegistry?.getWorker(extensionId)
+                worker?.removeKeepalive(callbackId)
+                messageRouter?.scheduleNoReceiver(extensionId, callbackId)
+                messageBus?.broadcastResponse(
+                    extensionId,
+                    callbackId,
+                    JSONObject().put("__orionNoReceiver", true)
+                )
+            }
+            resolveHostCall(extensionId, generationId, requestId, "{\"status\":\"ok\"}", "")
+            return
+        }
+
         // 3. Port connections (dispatched off Binder thread so IPC/listener work never stalls)
         if (apiName == "runtime.portConnect") {
             val targetId = args.optString(0).ifBlank { extensionId }
@@ -1822,6 +1845,29 @@ class V8ServiceWorkerBackend(
                     resolveHostCall(extensionId, generationId, requestId, "{\"status\":\"ok\"}", "")
                 }.onFailure { err ->
                     resolveHostCall(extensionId, generationId, requestId, "", err.message ?: "PORT_DISCONNECT_FAILED")
+                }
+            }
+            return
+        }
+
+        // 3b. Image bitmap decoding for Worker createImageBitmap(Blob / ArrayBuffer)
+        if (apiName == "runtime.decodeImageBitmap") {
+            val rawBase64 = args.optString(0, "").trim()
+            if (rawBase64.isEmpty()) {
+                resolveHostCall(extensionId, generationId, requestId, "", "DOMException: Empty image payload")
+                return
+            }
+            backendScope.launch {
+                try {
+                    val bytes = android.util.Base64.decode(rawBase64, android.util.Base64.DEFAULT)
+                    val decoded = decodeBitmapRgba(bytes)
+                    if (decoded == null) {
+                        resolveHostCall(extensionId, generationId, requestId, "", "DOMException: The source image could not be decoded.")
+                    } else {
+                        resolveHostCall(extensionId, generationId, requestId, decoded.toString(), "")
+                    }
+                } catch (t: Throwable) {
+                    resolveHostCall(extensionId, generationId, requestId, "", t.message ?: "Image decode failed")
                 }
             }
             return
@@ -2020,7 +2066,7 @@ class V8ServiceWorkerBackend(
                         val responseBody = response.body
                         val declaredLength = responseBody?.contentLength() ?: 0L
                         if (declaredLength > MAX_WORKER_FETCH_BYTES) {
-                            throw IllegalStateException("Extension worker fetch response exceeds 16 MiB limit")
+                            throw IllegalStateException("Extension worker fetch response exceeds 64 MiB limit")
                         }
                         val bodyBytes = if (responseBody == null) {
                             ByteArray(0)
@@ -2037,7 +2083,7 @@ class V8ServiceWorkerBackend(
                                     if (read < 0) break
                                     total += read
                                     if (total > MAX_WORKER_FETCH_BYTES) {
-                                        throw IllegalStateException("Extension worker fetch response exceeds 16 MiB limit")
+                                        throw IllegalStateException("Extension worker fetch response exceeds 64 MiB limit")
                                     }
                                     out.write(buffer, 0, read)
                                 }
@@ -2613,7 +2659,9 @@ class V8ServiceWorkerBackend(
                     val slashIdx = afterScheme.indexOf('/')
                     val host = if (slashIdx >= 0) afterScheme.substring(0, slashIdx) else afterScheme
                     if (!host.equals(cleanExtId, ignoreCase = true)) {
-                        return LocalFetchResult(errorMessage = "Cross-extension fetch is not allowed")
+                        return LocalFetchResult(
+                            errorMessage = "Cross-extension fetch is not allowed (target=$host, caller=$cleanExtId, url=$trimmed)"
+                        )
                     }
                     if (slashIdx >= 0) afterScheme.substring(slashIdx + 1) else ""
                 }
@@ -2654,7 +2702,7 @@ class V8ServiceWorkerBackend(
             }
 
             if (targetFile.length() > MAX_WORKER_FETCH_BYTES) {
-                return LocalFetchResult(errorMessage = "Extension worker fetch resource exceeds 16 MiB limit")
+                return LocalFetchResult(errorMessage = "Extension worker fetch resource exceeds 64 MiB limit")
             }
 
             val bytes = targetFile.readBytes()
@@ -2696,7 +2744,7 @@ class V8ServiceWorkerBackend(
                 (android.net.Uri.decode(payload) ?: payload).toByteArray(Charsets.UTF_8)
             }
             if (bytes.size.toLong() > MAX_WORKER_FETCH_BYTES) {
-                return LocalFetchResult(errorMessage = "data: URI exceeds 16 MiB limit")
+                return LocalFetchResult(errorMessage = "data: URI exceeds 64 MiB limit")
             }
             val out = JSONObject().apply {
                 put("ok", true)
@@ -2712,6 +2760,50 @@ class V8ServiceWorkerBackend(
             LocalFetchResult(errorMessage = t.message ?: "Failed to decode data: URI")
         }
     }
+
+    private fun decodeBitmapRgba(bytes: ByteArray): JSONObject? {
+        if (bytes.isEmpty()) return null
+        val bmp = runCatching {
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }.getOrNull()
+        if (bmp != null) {
+            return try {
+                val width = bmp.width.coerceAtLeast(1)
+                val height = bmp.height.coerceAtLeast(1)
+                val argb = IntArray(width * height)
+                bmp.getPixels(argb, 0, width, 0, 0, width, height)
+                val rgba = ByteArray(argb.size * 4)
+                var outIdx = 0
+                for (px in argb) {
+                    rgba[outIdx++] = ((px ushr 16) and 0xFF).toByte()
+                    rgba[outIdx++] = ((px ushr 8) and 0xFF).toByte()
+                    rgba[outIdx++] = (px and 0xFF).toByte()
+                    rgba[outIdx++] = ((px ushr 24) and 0xFF).toByte()
+                }
+                JSONObject()
+                    .put("width", width)
+                    .put("height", height)
+                    .put("rgbaBase64", android.util.Base64.encodeToString(rgba, android.util.Base64.NO_WRAP))
+            } finally {
+                runCatching { bmp.recycle() }
+            }
+        }
+        val header = String(bytes, 0, minOf(bytes.size, 1024), Charsets.UTF_8).trim()
+        if (header.contains("<svg", ignoreCase = true)) {
+            val w = Regex("""\bwidth\s*=\s*["']([0-9]+)""", RegexOption.IGNORE_CASE)
+                .find(header)?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(1, 512) ?: 32
+            val h = Regex("""\bheight\s*=\s*["']([0-9]+)""", RegexOption.IGNORE_CASE)
+                .find(header)?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(1, 512) ?: w
+            val rgba = ByteArray(w * h * 4)
+            return JSONObject()
+                .put("width", w)
+                .put("height", h)
+                .put("rgbaBase64", android.util.Base64.encodeToString(rgba, android.util.Base64.NO_WRAP))
+        }
+        return null
+    }
+
+    override fun canReceiveTabMessage(targetTabId: String): Boolean = false
 
     private fun inferLocalMimeType(path: String): String {
         return when (path.substringAfterLast('.', "").lowercase()) {

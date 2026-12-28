@@ -20,9 +20,11 @@ class ExtensionDnrRuleStore(private val context: Context? = null) {
         const val MAX_DYNAMIC_RULES = 5000
         const val MAX_SESSION_RULES = 5000
         const val MAX_REGEX_RULES = 1000
+        const val MAX_DISABLED_STATIC_RULES_PER_RULESET = 5000
         private const val DYNAMIC_RULES_PREFS = "orion_dnr_dynamic_rules_v1"
         private const val DYNAMIC_RULES_DIR = "orion_dnr_dynamic"
         private const val ENABLED_RULESETS_PREFS = "orion_dnr_enabled_rulesets_v1"
+        private const val DISABLED_STATIC_RULES_PREFS = "orion_dnr_disabled_static_rules_v1"
     }
 
     init {
@@ -304,9 +306,113 @@ class ExtensionDnrRuleStore(private val context: Context? = null) {
             updatedMap[rulesetId] = isEnabled to validRules
         }
 
-        val updatedBundle = currentBundle.copy(staticRulesets = updatedMap)
+        val persistedDisabled = loadPersistedDisabledStaticRules(cleanExtId)
+        val mergedDisabled = if (persistedDisabled.isNotEmpty()) persistedDisabled else currentBundle.disabledStaticRuleIds
+        val updatedBundle = currentBundle.copy(
+            staticRulesets = updatedMap,
+            disabledStaticRuleIds = mergedDisabled
+        )
         ruleStore[cleanExtId] = updatedBundle
         publishSnapshot(cleanExtId, updatedBundle)
+    }
+
+    private fun loadPersistedDisabledStaticRules(extensionId: String): Map<String, Set<Int>> {
+        val ctx = context ?: return emptyMap()
+        return try {
+            val raw = ctx.getSharedPreferences(DISABLED_STATIC_RULES_PREFS, Context.MODE_PRIVATE)
+                .getString(extensionId.lowercase().trim(), null) ?: return emptyMap()
+            val obj = JSONObject(raw)
+            val result = mutableMapOf<String, Set<Int>>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val rulesetId = keys.next()
+                val arr = obj.optJSONArray(rulesetId) ?: continue
+                val set = LinkedHashSet<Int>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val id = arr.optInt(i, -1)
+                    if (id > 0) set.add(id)
+                }
+                if (set.isNotEmpty()) result[rulesetId] = set
+            }
+            result
+        } catch (_: Throwable) {
+            emptyMap()
+        }
+    }
+
+    private fun persistDisabledStaticRules(extensionId: String, disabledMap: Map<String, Set<Int>>) {
+        val ctx = context ?: return
+        try {
+            val editor = ctx.getSharedPreferences(DISABLED_STATIC_RULES_PREFS, Context.MODE_PRIVATE).edit()
+            val cleanId = extensionId.lowercase().trim()
+            if (disabledMap.isEmpty()) {
+                editor.remove(cleanId)
+            } else {
+                val obj = JSONObject()
+                disabledMap.forEach { (rulesetId, ids) ->
+                    if (ids.isNotEmpty()) {
+                        obj.put(rulesetId, JSONArray(ids.sorted()))
+                    }
+                }
+                editor.putString(cleanId, obj.toString())
+            }
+            editor.apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    @Synchronized
+    fun updateStaticRules(
+        extensionId: String,
+        rulesetId: String,
+        enableRuleIds: Set<Int>,
+        disableRuleIds: Set<Int>,
+        knownManifestRulesetIds: Set<String> = emptySet()
+    ) {
+        val cleanExtId = extensionId.lowercase().trim()
+        val currentBundle = ruleStore[cleanExtId] ?: ExtensionRulesBundle()
+        val isKnown = currentBundle.staticRulesets.containsKey(rulesetId) ||
+            knownManifestRulesetIds.contains(rulesetId)
+        if (!isKnown) {
+            throw IllegalArgumentException("Unknown static ruleset ID: $rulesetId")
+        }
+        if (enableRuleIds.intersect(disableRuleIds).isNotEmpty()) {
+            throw IllegalArgumentException("Rule IDs cannot be both enabled and disabled in updateStaticRules")
+        }
+        val nextDisabled = LinkedHashSet(currentBundle.disabledStaticRuleIds[rulesetId] ?: emptySet())
+        nextDisabled.removeAll(enableRuleIds)
+        disableRuleIds.filterTo(nextDisabled) { it > 0 }
+        if (nextDisabled.size > MAX_DISABLED_STATIC_RULES_PER_RULESET) {
+            throw IllegalStateException(
+                "DNR_DISABLED_STATIC_RULES_LIMIT_EXCEEDED: Limit of $MAX_DISABLED_STATIC_RULES_PER_RULESET exceeded"
+            )
+        }
+        val updatedDisabledMap = currentBundle.disabledStaticRuleIds.toMutableMap()
+        if (nextDisabled.isEmpty()) {
+            updatedDisabledMap.remove(rulesetId)
+        } else {
+            updatedDisabledMap[rulesetId] = nextDisabled
+        }
+        val updatedBundle = currentBundle.copy(disabledStaticRuleIds = updatedDisabledMap)
+        ruleStore[cleanExtId] = updatedBundle
+        persistDisabledStaticRules(cleanExtId, updatedDisabledMap)
+        publishSnapshot(cleanExtId, updatedBundle)
+    }
+
+    fun getDisabledRuleIds(
+        extensionId: String,
+        rulesetId: String,
+        knownManifestRulesetIds: Set<String> = emptySet()
+    ): List<Int> {
+        val cleanExtId = extensionId.lowercase().trim()
+        val currentBundle = ruleStore[cleanExtId]
+        val isKnown = (currentBundle?.staticRulesets?.containsKey(rulesetId) == true) ||
+            knownManifestRulesetIds.contains(rulesetId)
+        if (!isKnown) {
+            throw IllegalArgumentException("Unknown static ruleset ID: $rulesetId")
+        }
+        val map = currentBundle?.disabledStaticRuleIds ?: loadPersistedDisabledStaticRules(cleanExtId)
+        return map[rulesetId]?.sorted() ?: emptyList()
     }
 
     /**
@@ -476,10 +582,13 @@ class ExtensionDnrRuleStore(private val context: Context? = null) {
         ruleStore.remove(cleanExtId)
         snapshots.remove(cleanExtId)
         removePersistedDynamicRules(cleanExtId)
-        val ctx = context
         if (ctx != null) {
             runCatching {
                 ctx.getSharedPreferences(ENABLED_RULESETS_PREFS, Context.MODE_PRIVATE)
+                    .edit().remove(cleanExtId).apply()
+            }
+            runCatching {
+                ctx.getSharedPreferences(DISABLED_STATIC_RULES_PREFS, Context.MODE_PRIVATE)
                     .edit().remove(cleanExtId).apply()
             }
         }

@@ -59,7 +59,7 @@ private:
         std::string extensionId;
         int32_t generationId = 0;
         std::string stage;
-        uint64_t timeoutMs = 15000ULL;
+        uint64_t timeoutMs = 60000ULL;
         uint64_t deadlineMs = 0;
         bool terminated = false;
     };
@@ -85,7 +85,7 @@ public:
     ScopedKiwiExecutionGuard(const std::string& extensionId,
                              int32_t generationId,
                              const char* stage,
-                             uint64_t timeoutMs = 15000ULL);
+                             uint64_t timeoutMs = 60000ULL);
     ~ScopedKiwiExecutionGuard();
 
     ScopedKiwiExecutionGuard(const ScopedKiwiExecutionGuard&) = delete;

@@ -224,7 +224,12 @@ std::vector<std::string> RequiredPermissionsForApi(const std::string& apiLower) 
     if (ns == "filesystem") return {"filesystem"};
     if (ns == "identity") return {"identity"};
     if (ns == "idle") return {"idle"};
-    if (ns == "management") return {"management"};
+    if (ns == "management") {
+        if (apiLower == "management.getself" || apiLower == "management.uninstallself") {
+            return {};
+        }
+        return {"management"};
+    }
     if (ns == "power") return {"power"};
     if (ns == "search") return {"search"};
     if (ns == "sessions") return {"sessions"};

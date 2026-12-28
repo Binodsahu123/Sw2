@@ -21,7 +21,7 @@ struct KiwiApiDispatchOutcome {
 class KiwiExtensionApiDispatcher {
 public:
     static constexpr size_t kMaxApiNameBytes = 128;
-    static constexpr size_t kMaxPayloadBytes = 16 * 1024 * 1024;
+    static constexpr size_t kMaxPayloadBytes = 64 * 1024 * 1024;
 
     static KiwiApiDispatchOutcome Dispatch(const std::string& extensionId,
                                            int generationId,

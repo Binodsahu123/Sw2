@@ -401,7 +401,9 @@ class ExtensionJsBridgeRouter(
                 val messageJson = if (rawMessage is JSONObject) rawMessage else JSONObject().put("value", rawMessage)
                 val callbackId = "tab_msg_${java.util.UUID.randomUUID()}"
                 val deferred = kotlinx.coroutines.CompletableDeferred<Any?>()
+                val noReceiverCount = java.util.concurrent.atomic.AtomicInteger(0)
                 val responseListener = object : MessageListener {
+                    override fun canReceiveTabMessage(targetTabId: String): Boolean = false
                     override fun onMessageReceived(
                         extensionId: String,
                         senderTabId: String?,
@@ -412,20 +414,46 @@ class ExtensionJsBridgeRouter(
 
                     override fun onResponseReceived(extensionId: String, cbId: String, response: Any) {
                         if (cbId == callbackId && !deferred.isCompleted) {
+                            if (response is JSONObject && response.optBoolean("__orionNoReceiver", false)) {
+                                noReceiverCount.incrementAndGet()
+                                return
+                            }
                             deferred.complete(response)
                         }
                     }
                 }
                 messageBus.registerListener(responseListener)
                 try {
+                    val targetUuid = TabIdMapper.getUuidFromString(targetTabId?.toString() ?: "")
+                    if (!messageBus.hasAnyTargetForTab(targetUuid)) {
+                        throw IllegalStateException("Could not establish connection. Receiving end does not exist.")
+                    }
                     tabsAdapter.sendMessageToTab(sender, targetTabId, messageJson, callbackId)
-                    try {
-                        kotlinx.coroutines.withTimeout(10_000L) { deferred.await() }
-                    } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-                        throw IllegalStateException(
-                            "tabs.sendMessage timed out: no receiver response for tab $targetTabId (request $callbackId)",
-                            timeout
-                        )
+                    kotlinx.coroutines.coroutineScope {
+                        val noRecvWatcher = kotlinx.coroutines.launch {
+                            while (!deferred.isCompleted) {
+                                if (noReceiverCount.get() > 0) {
+                                    kotlinx.coroutines.delay(150L)
+                                    if (!deferred.isCompleted) {
+                                        deferred.completeExceptionally(
+                                            IllegalStateException("Could not establish connection. Receiving end does not exist.")
+                                        )
+                                    }
+                                    break
+                                }
+                                kotlinx.coroutines.delay(25L)
+                            }
+                        }
+                        try {
+                            kotlinx.coroutines.withTimeout(10_000L) { deferred.await() }
+                        } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+                            throw IllegalStateException(
+                                "tabs.sendMessage timed out: no receiver response for tab $targetTabId (request $callbackId)",
+                                timeout
+                            )
+                        } finally {
+                            noRecvWatcher.cancel()
+                        }
                     }
                 } finally {
                     messageBus.unregisterListener(responseListener)
@@ -625,6 +653,8 @@ class ExtensionJsBridgeRouter(
                     api.endsWith(".setExtensionActionOptions") -> dnrAdapter.setExtensionActionOptions(sender, args.optJSONObject(0) ?: JSONObject())
                     api.endsWith(".getEnabledRulesets") -> dnrAdapter.getEnabledRulesets(sender)
                     api.endsWith(".updateEnabledRulesets") -> dnrAdapter.updateEnabledRulesets(sender, args.optJSONObject(0) ?: JSONObject())
+                    api.endsWith(".updateStaticRules") -> dnrAdapter.updateStaticRules(sender, args.optJSONObject(0) ?: JSONObject())
+                    api.endsWith(".getDisabledRuleIds") -> dnrAdapter.getDisabledRuleIds(sender, args.optJSONObject(0) ?: JSONObject())
                     api.endsWith(".getAvailableStaticRuleCount") -> dnrAdapter.getAvailableStaticRuleCount(sender)
                     api.endsWith(".testMatchOutcome") -> dnrAdapter.testMatchOutcome(sender, args.optJSONObject(0) ?: JSONObject())
                     else -> throw IllegalArgumentException("Unsupported declarativeNetRequest API: $api")
@@ -715,7 +745,7 @@ class ExtensionJsBridgeRouter(
             api.startsWith("action.") || api.startsWith("browserAction.") || api.startsWith("pageAction.") -> {
                 requireDirectNamespaceMethod(api, api.substringBefore('.'))
                 when {
-                    api.endsWith(".setIcon") -> actionAdapter.setIcon(sender, args.optJSONObject(0) ?: JSONObject())
+                    api.endsWith(".setIcon") -> actionAdapter.setIcon(sender, args.optJSONObject(0) ?: JSONObject(), context)
                     api.endsWith(".setTitle") -> actionAdapter.setTitle(sender, args.optJSONObject(0) ?: JSONObject())
                     api.endsWith(".getTitle") -> actionAdapter.getTitle(sender, args.optJSONObject(0) ?: JSONObject())
                     api.endsWith(".setPopup") -> actionAdapter.setPopup(sender, args.optJSONObject(0) ?: JSONObject())

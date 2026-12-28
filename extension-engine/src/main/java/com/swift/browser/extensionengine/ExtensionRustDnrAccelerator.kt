@@ -345,7 +345,7 @@ class ExtensionRustDnrAccelerator(
     }
 
     companion object {
-        private const val DEFAULT_MAX_OFFLOADED_PAYLOAD_BYTES = 12 * 1024 * 1024 // 12 MiB
+        private const val DEFAULT_MAX_OFFLOADED_PAYLOAD_BYTES = 32 * 1024 * 1024 // 32 MiB
         private const val DAT_FILE_PREFIX = "dnr_"
         private const val DAT_FILE_EXT = ".dat"
         private const val MAX_CACHED_DAT_FILES = 3

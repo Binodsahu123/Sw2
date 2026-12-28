@@ -477,4 +477,87 @@ class ThreeLayerRustAndWebViewHeaderTest {
         assertTrue(dnrCap.backend.contains("ExtensionWebViewCustomHeaderSync"))
         assertTrue(dnrCap.note.contains("Profile.addCustomHeader"))
     }
+
+    @Test
+    fun staticRulesDisableEnableAndExpandedLimitsWorkAcrossLayers() {
+        val extId = "static_toggle_ext_dddddddddddddddd"
+        registerExt(extId, permissions = listOf("declarativeNetRequest", "contextMenus", "scripting", "storage"))
+        val sender = ExtensionSender(extensionId = extId, contextType = ExtensionContextType.SERVICE_WORKER)
+
+        assertTrue(ExtensionDnrAdapter.MAX_STATIC_RULES_PER_EXTENSION >= 150_000)
+        assertEquals(30_000, ExtensionDnrAdapter.GUARANTEED_MINIMUM_STATIC_RULES)
+
+        val ruleStore = ExtensionDnrRuleStore(context)
+        val dnrAdapter = ExtensionDnrAdapter(permissionAdapter, registry, ruleStore)
+        dnrAdapter.registerStaticRuleset(
+            extensionId = extId,
+            rulesetId = "easylist",
+            enabledByDefault = true,
+            rules = listOf(
+                DnrRule(id = 10, priority = 1, action = DnrAction("block"), condition = DnrCondition(urlFilter = "||ads1.example^")),
+                DnrRule(id = 20, priority = 1, action = DnrAction("block"), condition = DnrCondition(urlFilter = "||ads2.example^"))
+            )
+        )
+        assertNotNull(dnrAdapter.evaluateRequest("https://ads1.example/a.js", "script"))
+
+        dnrAdapter.updateStaticRules(
+            sender,
+            JSONObject().put("rulesetId", "easylist").put("disableRuleIds", JSONArray().put(10))
+        )
+        val disabled = dnrAdapter.getDisabledRuleIds(sender, JSONObject().put("rulesetId", "easylist"))
+        assertEquals(1, disabled.length())
+        assertEquals(10, disabled.getInt(0))
+        assertNull(dnrAdapter.evaluateRequest("https://ads1.example/a.js", "script"))
+        assertNotNull(dnrAdapter.evaluateRequest("https://ads2.example/a.js", "script"))
+
+        dnrAdapter.updateStaticRules(
+            sender,
+            JSONObject().put("rulesetId", "easylist").put("enableRuleIds", JSONArray().put(10))
+        )
+        assertEquals(0, dnrAdapter.getDisabledRuleIds(sender, JSONObject().put("rulesetId", "easylist")).length())
+        assertNotNull(dnrAdapter.evaluateRequest("https://ads1.example/a.js", "script"))
+    }
+
+    @Test
+    fun managedStorageScriptingActionAndTabRoutingFallbacksMatchChromium() {
+        val extId = "chromium_parity_ext_eeeeeeeeeeeeee"
+        val ext = registerExt(extId, permissions = listOf("storage", "scripting", "action", "declarativeNetRequest"))
+        val sender = ExtensionSender(extensionId = extId, contextType = ExtensionContextType.SERVICE_WORKER)
+
+        val storageDb = ExtensionDatabase.getInstance(context)
+        val storageManager = StorageManager(storageDb, registry = registry, context = context)
+        val managedRes = kotlinx.coroutines.runBlocking {
+            storageManager.get(
+                ext.id,
+                "managed",
+                JSONObject().put("EnrollmentToken", "").put("Mode", "default")
+            )
+        }
+        assertEquals("default", managedRes.optString("Mode"))
+
+        val bus = MessageBus()
+        val permManager = PermissionManager(context, permissionAdapter).apply { setRegistry(registry) }
+        val eventManager = EventManager(bus, context)
+        val swRegistry = ServiceWorkerRegistry(context, registry)
+        val actionAdapter = ExtensionActionAdapter(permManager, registry, eventManager, context)
+        val rgba = ByteArray(4 * 2 * 2) { 0xFF.toByte() }
+        val iconRes = actionAdapter.setIcon(
+            sender,
+            JSONObject().put(
+                "imageData",
+                JSONObject().put("16", JSONObject()
+                    .put("width", 2)
+                    .put("height", 2)
+                    .put("rgbaBase64", android.util.Base64.encodeToString(rgba, android.util.Base64.NO_WRAP)))
+            ),
+            context
+        )
+        assertEquals("success", iconRes.getString("status"))
+
+        val backend = V8ServiceWorkerBackend(context = context, useIsolatedWorkerProcess = false).apply {
+            setPermissionAdapter(permissionAdapter)
+        }
+        bus.registerListener(backend)
+        assertFalse(bus.hasAnyTargetForTab("tab_missing_999"))
+    }
 }

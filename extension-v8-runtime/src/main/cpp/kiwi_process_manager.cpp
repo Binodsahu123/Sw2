@@ -113,7 +113,8 @@ uint64_t KiwiProcessManager::BeginExecutionWatchdog(const std::string& extension
     lease.extensionId = extensionId;
     lease.generationId = generationId;
     lease.stage = stage ? stage : "exec";
-    lease.timeoutMs = std::clamp<uint64_t>(timeoutMs, 2000ULL, 120000ULL);
+    // Allow up to Chromium MV3's 5-minute single continuous task limit (300000 ms).
+    lease.timeoutMs = std::clamp<uint64_t>(timeoutMs, 2000ULL, 300000ULL);
     lease.deadlineMs = NowMs() + lease.timeoutMs;
     lease.terminated = false;
 

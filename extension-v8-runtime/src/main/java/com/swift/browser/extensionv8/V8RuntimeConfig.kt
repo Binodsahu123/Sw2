@@ -11,9 +11,9 @@ data class V8RuntimeConfig(
     /** Idle period after which the Android-side worker scheduler may suspend a worker. */
     val idleSuspendTimeoutMs: Long = 30_000L,
     /** Maximum lifetime for one browser -> native host API transaction. */
-    val hostCallTimeoutMs: Long = 30_000L,
+    val hostCallTimeoutMs: Long = 60_000L,
     /** Maximum keepalive window used while an extension event promise is outstanding. */
-    val eventKeepaliveTimeoutMs: Long = 30_000L,
+    val eventKeepaliveTimeoutMs: Long = 60_000L,
     val maxEventQueueSize: Int = 100,
     val preferredBackend: String = "NATIVE_V8_ONLY",
     val enableNativeV8: Boolean = true,

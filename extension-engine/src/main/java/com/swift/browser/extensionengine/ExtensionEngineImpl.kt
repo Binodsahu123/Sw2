@@ -1731,7 +1731,12 @@ class ExtensionEngineImpl(
                             const parsedMsg = data.messageJson !== undefined
                                 ? JSON.parse(String(data.messageJson))
                                 : null;
-                            window._extOnMessage(data.extensionId || extId, parsedMsg, data.sender || {}, data.callbackId || null);
+                            const dispatchRes = window._extOnMessage(data.extensionId || extId, parsedMsg, data.sender || {}, data.callbackId || null);
+                            if (dispatchRes === "NO_LISTENER" && data.callbackId) {
+                                try {
+                                    window._orionPostMessage("runtime.noReceiver", [data.callbackId], "norecv_" + Date.now(), data.extensionId || extId);
+                                } catch (_) {}
+                            }
                             return true;
                         }
                         if (data.type === "ext-port-connect" && typeof window._extPortConnect === "function") {
@@ -2871,6 +2876,7 @@ class ExtensionEngineImpl(
                             MAX_NUMBER_OF_REGEX_RULES: 1000,
                             MAX_NUMBER_OF_ENABLED_STATIC_RULESETS: 50,
                             MAX_NUMBER_OF_STATIC_RULESETS: 100,
+                            MAX_NUMBER_OF_DISABLED_STATIC_RULES_PER_RULESET: 5000,
                             MAX_GETMATCHEDRULES_CALLS_PER_INTERVAL: 20,
                             GETMATCHEDRULES_QUOTA_INTERVAL: 10,
                             RuleActionType: {
@@ -2931,6 +2937,8 @@ class ExtensionEngineImpl(
                             setExtensionActionOptions: makeAsyncApi("declarativeNetRequest.setExtensionActionOptions"),
                             getEnabledRulesets: makeAsyncApi("declarativeNetRequest.getEnabledRulesets"),
                             updateEnabledRulesets: makeAsyncApi("declarativeNetRequest.updateEnabledRulesets"),
+                            updateStaticRules: makeAsyncApi("declarativeNetRequest.updateStaticRules"),
+                            getDisabledRuleIds: makeAsyncApi("declarativeNetRequest.getDisabledRuleIds"),
                             getAvailableStaticRuleCount: makeAsyncApi("declarativeNetRequest.getAvailableStaticRuleCount"),
                             testMatchOutcome: makeAsyncApi("declarativeNetRequest.testMatchOutcome"),
                             onRuleMatchedDebug: createEvent(contextExtId, "declarativeNetRequest.onRuleMatchedDebug")
@@ -3578,9 +3586,14 @@ class ExtensionEngineImpl(
                             console.error("runtime.onMessage listener error:", e);
                         }
                     });
-                    if (callbackId && listeners.length > 0 && !responseSent && !asyncPending) {
-                        sendResponse(null);
+                    if (callbackId && !responseSent && !asyncPending) {
+                        if (listeners.length > 0) {
+                            sendResponse(null);
+                            return "HANDLED";
+                        }
+                        return "NO_LISTENER";
                     }
+                    return asyncPending ? "ASYNC" : (listeners.length > 0 ? "HANDLED" : "NO_LISTENER");
                 };
 
                 // Rewrite chrome-extension://<id>/... and swift-extension://<id>/... to the
