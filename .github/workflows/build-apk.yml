@@ -83,7 +83,7 @@ jobs:
 
       - name: Run Unit Tests (Extensions, V8 Runtime, VPN & Browser Engines)
         continue-on-error: true
-        run: ./gradlew :extension-v8-runtime:testDebugUnitTest :extension-engine:testDebugUnitTest :vpn-engine:testDebugUnitTest :browser-engine:testDebugUnitTest --stacktrace
+        run: ./gradlew :extension-v8-runtime:testDebugUnitTest :extension-engine:testDebugUnitTest :vpn-engine:testDebugUnitTest :browser-engine:testDebugUnitTest --continue --stacktrace
 
       - name: Generate fallback debug.keystore if missing
         run: |
