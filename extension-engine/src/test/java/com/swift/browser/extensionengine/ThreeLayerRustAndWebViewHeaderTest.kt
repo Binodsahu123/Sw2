@@ -473,8 +473,8 @@ class ThreeLayerRustAndWebViewHeaderTest {
 
         val dnrCap = ExtensionCapabilityMatrix.getCapability("declarativeNetRequest")
         assertNotNull(dnrCap)
-        assertTrue(dnrCap!!.owner.contains("ExtensionRustDnrAccelerator"))
-        assertTrue(dnrCap.owner.contains("ExtensionWebViewCustomHeaderSync"))
-        assertTrue(dnrCap.detail.contains("Profile.addCustomHeader"))
+        assertTrue(dnrCap!!.backend.contains("ExtensionRustDnrAccelerator"))
+        assertTrue(dnrCap.backend.contains("ExtensionWebViewCustomHeaderSync"))
+        assertTrue(dnrCap.note.contains("Profile.addCustomHeader"))
     }
 }

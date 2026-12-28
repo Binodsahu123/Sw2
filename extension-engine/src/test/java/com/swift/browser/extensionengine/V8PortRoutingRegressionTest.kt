@@ -433,9 +433,11 @@ class V8PortRoutingRegressionTest {
         val portManager = PortManager(bus)
         val swRegistry = ServiceWorkerRegistry()
         val worker = swRegistry.register(extId, "abp-background.js", isMV3 = true)
-        worker.state = ServiceWorkerState.STARTING
+        worker.state = ServiceWorkerState.RUNNING
+        worker.nativeRuntimeReady = true
 
         val v8Backend = V8ServiceWorkerBackend(context, useIsolatedWorkerProcess = false)
+        val backendSelector = ServiceWorkerBackendSelector(context, v8Backend)
         val noopBackend = object : ServiceWorkerExecutionBackend {
             override fun getBackendType(): ServiceWorkerBackendType = ServiceWorkerBackendType.V8
             override fun startWorker(
@@ -462,11 +464,19 @@ class V8PortRoutingRegressionTest {
             executionBackend = noopBackend,
             extensionRegistry = registry,
             bootstrapScriptProvider = { "" },
+            backendSelector = backendSelector,
             lifecyclePolicy = coordinator
         )
         val permissionAdapter = ExtensionPermissionAdapter(context).apply { setRegistry(registry) }
         val permissionManager = PermissionManager(context, permissionAdapter).apply { setRegistry(registry) }
-        val router = ExtensionMessageRouter(bus, portManager, registry, permissionManager, wakeController)
+        val router = ExtensionMessageRouter(
+            registry = registry,
+            permissionManager = permissionManager,
+            messageBus = bus,
+            portManager = portManager,
+            swRegistry = swRegistry,
+            swWakeController = wakeController
+        )
         v8Backend.setMessagingInfrastructure(
             messageBus = bus,
             portManager = portManager,
