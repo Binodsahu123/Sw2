@@ -1350,7 +1350,16 @@ class ContentScriptManager(
                             replyProxy?.postMessage(JSONObject().put("error", "EXTENSION_CONTEXT_UNAVAILABLE").toString())
                             return@setupWebMessageListener
                         }
-                        runtimeBridge.postWebMessage(payload, callbackId, replyProxy)
+                        val liveWebViewUrl = runCatching { webView.url }.getOrNull()
+                            ?.takeIf { it.isNotBlank() && it != "about:blank" }
+                        val resolvedSourceUrl = if (isMainFrame && liveWebViewUrl != null &&
+                            liveWebViewUrl.startsWith(normalizedOrigin, ignoreCase = true)
+                        ) {
+                            liveWebViewUrl
+                        } else {
+                            sourceOrigin
+                        }
+                        runtimeBridge.postWebMessage(payload, callbackId, replyProxy, resolvedSourceUrl)
                     } catch (e: Throwable) {
                         android.util.Log.w("ContentScriptManager", "Invalid content-script bridge payload", e)
                     }

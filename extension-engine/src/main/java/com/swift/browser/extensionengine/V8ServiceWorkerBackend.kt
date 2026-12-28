@@ -694,6 +694,7 @@ class V8ServiceWorkerBackend(
         }
 
         val extensionId = parsedExtension.id
+        ExtensionContextMenusAdapter.onWorkerGenerationStarted(extensionId, generationId)
         if (useIsolatedWorkerProcess) {
             backendScope.launch {
                 try {
@@ -1131,6 +1132,22 @@ class V8ServiceWorkerBackend(
     }
 
     // MessageListener implementation for incoming extension messages
+    override fun onStructuredMessageReceived(
+        sender: ExtensionSender,
+        message: JSONObject,
+        callbackId: String?,
+        targetTabId: String?
+    ) {
+        dispatchIncomingRuntimeMessage(
+            structuredSender = sender,
+            extensionId = sender.extensionId,
+            senderTabId = sender.tabId,
+            message = message,
+            callbackId = callbackId,
+            targetTabId = targetTabId
+        )
+    }
+
     override fun onMessageReceived(
         extensionId: String,
         senderTabId: String?,
@@ -1138,7 +1155,46 @@ class V8ServiceWorkerBackend(
         callbackId: String?,
         targetTabId: String?
     ) {
+        dispatchIncomingRuntimeMessage(
+            structuredSender = null,
+            extensionId = extensionId,
+            senderTabId = senderTabId,
+            message = message,
+            callbackId = callbackId,
+            targetTabId = targetTabId
+        )
+    }
+
+    private fun dispatchIncomingRuntimeMessage(
+        structuredSender: ExtensionSender?,
+        extensionId: String,
+        senderTabId: String?,
+        message: JSONObject,
+        callbackId: String?,
+        targetTabId: String?
+    ) {
         val targetExtId = message.optString("__targetExtensionId__", message.optString("__targetExtensionId", extensionId)).lowercase().trim()
+        val explicitTargetTabId = targetTabId
+            ?: message.optString("__targetTabId__", "").takeIf { it.isNotBlank() }
+            ?: message.optString("__targetTabId", "").takeIf { it.isNotBlank() }
+        val explicitTargetContextId = message.optString("__targetContextId__", "").trim()
+        val explicitTargetContextType = message.optString("__targetContextType__", "").trim()
+        // Tab-targeted messages (tabs.sendMessage) belong to content scripts, never the background SW.
+        if (explicitTargetTabId != null || explicitTargetContextType == ExtensionContextType.CONTENT_SCRIPT.name) {
+            return
+        }
+        // A Client.postMessage target is an extension page/offscreen document. It
+        // must not be re-dispatched to the background worker that originated it.
+        if (explicitTargetContextId.isNotBlank() && explicitTargetContextId != "sw_$targetExtId") return
+        // Chrome runtime.sendMessage from a Service Worker never echoes back to the same Service Worker.
+        if (structuredSender != null &&
+            explicitTargetContextType.isBlank() &&
+            explicitTargetContextId.isBlank() &&
+            structuredSender.extensionId.equals(targetExtId, ignoreCase = true) &&
+            structuredSender.contextType == ExtensionContextType.SERVICE_WORKER
+        ) {
+            return
+        }
         // ExtensionMessageRouter sends a structured transport envelope. Unwrap it once at
         // the V8 backend boundary so extension code receives the same message object as Chrome.
         val deliveredMessage = if (message.has("__payload__")) {
@@ -1148,25 +1204,18 @@ class V8ServiceWorkerBackend(
         } else {
             message
         }
-        val effectiveTargetTabId = targetTabId
-            ?: message.optString("__targetTabId__", "").takeIf { it.isNotBlank() }
-            ?: message.optString("__targetTabId", "").takeIf { it.isNotBlank() }
-            ?: senderTabId
-        val explicitTargetContextId = message.optString("__targetContextId__", "").trim()
-        // A Client.postMessage target is an extension page/offscreen document. It
-        // must not be re-dispatched to the background worker that originated it.
-        if (explicitTargetContextId.isNotBlank() && explicitTargetContextId != "sw_$targetExtId") return
-        val effectiveSenderId = message.optString("__senderExtensionId__", message.optString("__senderExtensionId", targetExtId))
+        val effectiveSenderId = structuredSender?.extensionId?.takeIf { it.isNotBlank() }
+            ?: message.optString("__senderExtensionId__", message.optString("__senderExtensionId", targetExtId))
+        val senderJson = buildRuntimeSenderJson(
+            structuredSender = structuredSender,
+            effectiveSenderId = effectiveSenderId,
+            senderTabId = senderTabId,
+            message = message
+        )
         val payload = JSONObject().apply {
             put("message", deliveredMessage)
             put("callbackId", callbackId)
-            put("sender", JSONObject().apply {
-                put("id", effectiveSenderId)
-                if (senderTabId != null) put("tabId", senderTabId)
-                if (effectiveTargetTabId != null) put("targetTabId", effectiveTargetTabId)
-                val fId = if (message.has("__targetFrameId__")) message.optInt("__targetFrameId__", 0) else message.optInt("__targetFrameId", 0)
-                put("frameId", fId)
-            })
+            put("sender", senderJson)
             val gen = message.optString("__targetGenerationId__", message.optString("__targetGenerationId", ""))
             if (gen.isNotBlank()) put("targetGenerationId", gen)
         }
@@ -1187,6 +1236,71 @@ class V8ServiceWorkerBackend(
             worker.addKeepalive("MESSAGE_RESPONSE", callbackId)
         }
         evaluateEvent(targetExtId, genId, "runtime.onMessage", payload)
+    }
+
+    private fun buildRuntimeSenderJson(
+        structuredSender: ExtensionSender?,
+        effectiveSenderId: String,
+        senderTabId: String?,
+        message: JSONObject
+    ): JSONObject {
+        val rawEmbedded = message.optJSONObject("__sender__")
+        val json = when {
+            structuredSender != null -> structuredSender.toJSONObject()
+            rawEmbedded != null -> JSONObject(rawEmbedded.toString())
+            else -> JSONObject()
+        }
+        json.put("id", effectiveSenderId)
+        if (!json.has("frameId")) {
+            json.put("frameId", structuredSender?.frameId ?: rawEmbedded?.optInt("frameId", 0) ?: 0)
+        }
+
+        val currentUrl = json.optString("url", "").trim().takeIf { it.isNotBlank() && it != "about:blank" }
+        val parsedExt = currentUrl?.let { com.swift.browser.extensionengine.origin.ExtensionUrl.parseExtensionUrl(it) }
+        var canonicalUrl = if (parsedExt != null && parsedExt.isWebViewUrl && currentUrl != null) {
+            val suffixIdx = currentUrl.indexOfAny(charArrayOf('?', '#'))
+            if (suffixIdx >= 0) parsedExt.canonicalUrl + currentUrl.substring(suffixIdx) else parsedExt.canonicalUrl
+        } else {
+            currentUrl
+        }
+
+        val effectiveSenderTabId = structuredSender?.tabId
+            ?: senderTabId?.takeIf { it.isNotBlank() }
+            ?: message.optString("__senderTabId__", "").takeIf { it.isNotBlank() }
+        val ctxTypeName = json.optString("contextType", structuredSender?.contextType?.name ?: "")
+
+        if (canonicalUrl == null && effectiveSenderTabId == null) {
+            val cleanSenderId = effectiveSenderId.lowercase().trim()
+            canonicalUrl = if (ctxTypeName == ExtensionContextType.SERVICE_WORKER.name) {
+                val swPath = extensionRegistry?.getExtension(cleanSenderId)?.backgroundSpec?.serviceWorker
+                    ?.trim()?.removePrefix("/")?.ifBlank { "background.js" } ?: "background.js"
+                "chrome-extension://$cleanSenderId/$swPath"
+            } else {
+                "chrome-extension://$cleanSenderId/"
+            }
+        }
+        if (canonicalUrl != null) {
+            json.put("url", canonicalUrl)
+            val currentOrigin = json.optString("origin", "").trim().takeIf { it.isNotBlank() && it != "about:blank" }
+            val resolvedOrigin = when {
+                currentOrigin != null && !currentOrigin.contains(com.swift.browser.extensionengine.origin.ExtensionUrl.WEBVIEW_HOST_SUFFIX) -> currentOrigin
+                else -> com.swift.browser.extensionengine.origin.ExtensionUrl.extractOrigin(canonicalUrl)
+            }
+            if (!resolvedOrigin.isNullOrBlank()) {
+                json.put("origin", resolvedOrigin)
+            }
+        }
+        if (effectiveSenderTabId != null) {
+            val tabObj = json.optJSONObject("tab") ?: JSONObject().apply {
+                put("id", TabIdMapper.getIntId(effectiveSenderTabId))
+                put("windowId", structuredSender?.windowId?.toIntOrNull() ?: 1)
+            }
+            if (canonicalUrl != null && !tabObj.has("url")) {
+                tabObj.put("url", canonicalUrl)
+            }
+            json.put("tab", tabObj)
+        }
+        return json
     }
 
     override fun onResponseReceived(extensionId: String, callbackId: String, response: Any) {
@@ -2202,7 +2316,18 @@ class V8ServiceWorkerBackend(
         }
 
         if (apiName == "runtime.sendMessage" && bridge is RuntimeBridge) {
-            val sender = bridge.buildSender(extensionId)
+            val rawSender = bridge.buildSender(extensionId)
+            val sender = if (rawSender.url.isNullOrBlank()) {
+                val swPath = extensionRegistry?.getExtension(extensionId)?.backgroundSpec?.serviceWorker
+                    ?.trim()?.removePrefix("/")?.ifBlank { "background.js" } ?: "background.js"
+                rawSender.copy(
+                    url = "chrome-extension://$extensionId/$swPath",
+                    origin = "chrome-extension://$extensionId",
+                    contextType = ExtensionContextType.SERVICE_WORKER
+                )
+            } else {
+                rawSender
+            }
             val targetExtId = args.optString(0, extensionId).ifBlank { extensionId }
             val rawMsg = if (args.length() > 1) args.opt(1) else args.opt(0)
             val message = if (rawMsg is JSONObject) rawMsg else JSONObject().put("__is_wrapped__", true).put("value", rawMsg)

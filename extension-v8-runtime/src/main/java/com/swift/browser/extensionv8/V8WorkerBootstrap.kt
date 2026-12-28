@@ -163,6 +163,9 @@ object V8WorkerBootstrap {
                             return out;
                         }
                         var __PatchedRegExp = function RegExp(pattern, flags) {
+                            if (!(this instanceof __PatchedRegExp) && pattern instanceof __OrigRegExp && flags === undefined) {
+                                return pattern;
+                            }
                             try {
                                 return flags === undefined ? new __OrigRegExp(pattern) : new __OrigRegExp(pattern, flags);
                             } catch (err) {
@@ -1094,7 +1097,14 @@ object V8WorkerBootstrap {
                             onRemoved: __createEvent('permissions.onRemoved')
                         },
                         contextMenus: {
-                            create: function(props, cb) { return __callHost('contextMenus.create', [props], cb); },
+                            create: function(props, cb) {
+                                var createProps = props || {};
+                                var p = __callHost('contextMenus.create', [createProps], cb);
+                                if (typeof cb !== 'function' && p && typeof p.catch === 'function') {
+                                    p.catch(function() {});
+                                }
+                                return createProps.id !== undefined ? createProps.id : ('item_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7));
+                            },
                             update: function(id, props, cb) { return __callHost('contextMenus.update', [id, props], cb); },
                             remove: function(id, cb) { return __callHost('contextMenus.remove', [id], cb); },
                             removeAll: function(cb) { return __callHost('contextMenus.removeAll', [], cb); },
@@ -2832,25 +2842,103 @@ object V8WorkerBootstrap {
                         };
                     }
                     if (typeof global.URL === 'undefined') {
-                        global.URL = function URL(url, base) {
-                            var selfUrl = this;
-                            function applyRaw(inputStr, baseStr) {
-                                var raw = String(inputStr || '');
-                                if (baseStr && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw)) {
-                                    var b = new global.URL(String(baseStr));
-                                    raw = raw.charAt(0) === '/' ? (b.origin + raw) : (b.origin + b.pathname.replace(/[^\/]*$/, '') + raw);
+                        function __normalizeUrlPath(pathStr) {
+                            var s = String(pathStr || '/');
+                            if (s.charAt(0) !== '/') s = '/' + s;
+                            var trailingSlash = s.length > 1 && s.charAt(s.length - 1) === '/';
+                            var parts = s.split('/');
+                            var out = [];
+                            for (var i = 0; i < parts.length; i++) {
+                                var seg = parts[i];
+                                if (!seg || seg === '.') continue;
+                                if (seg === '..') {
+                                    if (out.length > 0) out.pop();
+                                    trailingSlash = true;
+                                } else {
+                                    trailingSlash = (i === parts.length - 1 && s.charAt(s.length - 1) === '/');
+                                    out.push(seg);
                                 }
-                                var m = /^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^\/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/.exec(raw);
-                                if (!m) throw new TypeError('Invalid URL: ' + raw);
-                                selfUrl.protocol = m[1].toLowerCase();
-                                selfUrl.host = m[2] || '';
-                                var hp = selfUrl.host.split(':');
-                                selfUrl.hostname = hp[0].toLowerCase();
-                                selfUrl.port = hp[1] || '';
-                                selfUrl.origin = selfUrl.protocol + '//' + selfUrl.host;
-                                selfUrl._pathname = m[3] || '/';
-                                selfUrl._search = m[4] || '';
-                                selfUrl._hash = m[5] || '';
+                            }
+                            if (parts.length > 0 && parts[parts.length - 1] === '.') trailingSlash = true;
+                            var joined = '/' + out.join('/');
+                            if (trailingSlash && joined.length > 1 && joined.charAt(joined.length - 1) !== '/') {
+                                joined += '/';
+                            }
+                            return joined;
+                        }
+                        global.URL = function URL(url, base) {
+                            if (arguments.length === 0 || (url === undefined && base === undefined)) {
+                                throw new TypeError('Failed to construct URL: 1 argument required');
+                            }
+                            var selfUrl = this;
+                            function applyRaw(inputVal, baseVal) {
+                                var raw = String(inputVal);
+                                if (baseVal !== undefined && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
+                                    var b = baseVal instanceof global.URL ? baseVal : new global.URL(String(baseVal));
+                                    if (raw === '') {
+                                        raw = b.href;
+                                    } else if (raw.charAt(0) === '#') {
+                                        raw = (b.origin !== 'null' ? b.origin : (b.protocol)) + b._pathname + b._search + raw;
+                                    } else if (raw.charAt(0) === '?') {
+                                        raw = (b.origin !== 'null' ? b.origin : (b.protocol)) + b._pathname + raw;
+                                    } else if (raw.indexOf('//') === 0) {
+                                        raw = b.protocol + raw;
+                                    } else if (b.origin === 'null') {
+                                        throw new TypeError('Invalid base URL: ' + b.href);
+                                    } else {
+                                        var resolvedPath = raw.charAt(0) === '/'
+                                            ? raw
+                                            : (b._pathname.replace(/[^\/]*$/, '') + raw);
+                                        raw = b.origin + __normalizeUrlPath(resolvedPath);
+                                    }
+                                }
+                                var hm = /^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^\/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/.exec(raw);
+                                if (hm) {
+                                    selfUrl.protocol = hm[1].toLowerCase();
+                                    var authority = hm[2] || '';
+                                    var atIdx = authority.lastIndexOf('@');
+                                    var hostPart = authority;
+                                    selfUrl.username = '';
+                                    selfUrl.password = '';
+                                    if (atIdx !== -1) {
+                                        var creds = authority.slice(0, atIdx);
+                                        hostPart = authority.slice(atIdx + 1);
+                                        var cp = creds.indexOf(':');
+                                        if (cp !== -1) {
+                                            selfUrl.username = creds.slice(0, cp);
+                                            selfUrl.password = creds.slice(cp + 1);
+                                        } else {
+                                            selfUrl.username = creds;
+                                        }
+                                    }
+                                    selfUrl.host = hostPart;
+                                    var hp = hostPart.split(':');
+                                    selfUrl.hostname = (hostPart.charAt(0) === '[')
+                                        ? hostPart.replace(/:\d+$/, '').toLowerCase()
+                                        : hp[0].toLowerCase();
+                                    selfUrl.port = (hostPart.charAt(0) === '[')
+                                        ? ((hostPart.match(/\]:(\d+)$/) || [])[1] || '')
+                                        : (hp[1] || '');
+                                    selfUrl.origin = selfUrl.protocol + '//' + selfUrl.host;
+                                    selfUrl._pathname = __normalizeUrlPath(hm[3] || '/');
+                                    selfUrl._search = hm[4] || '';
+                                    selfUrl._hash = hm[5] || '';
+                                    selfUrl._opaque = false;
+                                    return;
+                                }
+                                var om = /^([a-zA-Z][a-zA-Z0-9+.-]*:)([^?#]*)(\?[^#]*)?(#.*)?$/.exec(raw);
+                                if (!om) throw new TypeError('Invalid URL: ' + raw);
+                                selfUrl.protocol = om[1].toLowerCase();
+                                selfUrl.username = '';
+                                selfUrl.password = '';
+                                selfUrl.host = '';
+                                selfUrl.hostname = '';
+                                selfUrl.port = '';
+                                selfUrl.origin = 'null';
+                                selfUrl._pathname = om[2] || '';
+                                selfUrl._search = om[3] || '';
+                                selfUrl._hash = om[4] || '';
+                                selfUrl._opaque = true;
                             }
                             applyRaw(url, base);
                             this._searchParams = new global.URLSearchParams(this._search);
@@ -2864,8 +2952,9 @@ object V8WorkerBootstrap {
                                     enumerable: true,
                                     get: function() { return selfUrl._pathname; },
                                     set: function(v) {
+                                        if (selfUrl._opaque) return;
                                         var s = String(v || '');
-                                        selfUrl._pathname = s.charAt(0) === '/' ? s : ('/' + s);
+                                        selfUrl._pathname = __normalizeUrlPath(s);
                                     }
                                 },
                                 search: {
@@ -2873,7 +2962,7 @@ object V8WorkerBootstrap {
                                     get: function() { return selfUrl._search; },
                                     set: function(v) {
                                         var s = String(v || '');
-                                        selfUrl._search = !s ? '' : (s.charAt(0) === '?' ? s : ('?' + s));
+                                        selfUrl._search = (!s || s === '?') ? '' : (s.charAt(0) === '?' ? s : ('?' + s));
                                         syncing = true;
                                         try {
                                             var reparsed = new global.URLSearchParams(selfUrl._search);
@@ -2888,7 +2977,7 @@ object V8WorkerBootstrap {
                                     get: function() { return selfUrl._hash; },
                                     set: function(v) {
                                         var s = String(v || '');
-                                        selfUrl._hash = !s ? '' : (s.charAt(0) === '#' ? s : ('#' + s));
+                                        selfUrl._hash = (!s || s === '#') ? '' : (s.charAt(0) === '#' ? s : ('#' + s));
                                     }
                                 },
                                 searchParams: {
@@ -2897,7 +2986,16 @@ object V8WorkerBootstrap {
                                 },
                                 href: {
                                     enumerable: true,
-                                    get: function() { return selfUrl.origin + selfUrl._pathname + selfUrl._search + selfUrl._hash; },
+                                    get: function() {
+                                        if (selfUrl._opaque) {
+                                            return selfUrl.protocol + selfUrl._pathname + selfUrl._search + selfUrl._hash;
+                                        }
+                                        var auth = '';
+                                        if (selfUrl.username || selfUrl.password) {
+                                            auth = selfUrl.username + (selfUrl.password ? (':' + selfUrl.password) : '') + '@';
+                                        }
+                                        return selfUrl.protocol + '//' + auth + selfUrl.host + selfUrl._pathname + selfUrl._search + selfUrl._hash;
+                                    },
                                     set: function(v) {
                                         applyRaw(v, undefined);
                                         syncing = true;
@@ -2912,6 +3010,13 @@ object V8WorkerBootstrap {
                             });
                         };
                         global.URL.prototype.toString = function() { return this.href; };
+                        global.URL.prototype.toJSON = function() { return this.href; };
+                        global.URL.canParse = function(url, base) {
+                            try { new global.URL(url, base); return true; } catch (_) { return false; }
+                        };
+                        global.URL.parse = function(url, base) {
+                            try { return new global.URL(url, base); } catch (_) { return null; }
+                        };
                     }
 
                     // ServiceWorkerGlobalScope & Fetch API primitives required by MV3 adblockers

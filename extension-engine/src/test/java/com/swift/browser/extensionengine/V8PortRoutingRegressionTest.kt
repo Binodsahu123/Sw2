@@ -412,4 +412,150 @@ class V8PortRoutingRegressionTest {
         assertEquals(null, portManager.registry.get("ch_sw_to_popup"))
         assertTrue(deliveredDisconnects.isEmpty())
     }
+
+    @Test
+    fun structuredMessageToV8WorkerPreservesSenderUrlOriginAndTabAndDropsTabsSendMessage() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val extId = "gighmmpiobklfepjocnamgkkbiglidom"
+        val registry = ExtensionRegistryImpl()
+        val ext = ParsedExtension(
+            id = extId,
+            name = "AdBlock Test",
+            version = "6.0.0",
+            manifestVersion = 3,
+            isEnabled = true,
+            isServiceWorker = true,
+            backgroundSpec = BackgroundSpec(serviceWorker = "abp-background.js")
+        )
+        registry.register(ext, ExtensionState.INSTALLED_ENABLED)
+
+        val bus = MessageBus()
+        val portManager = PortManager(bus)
+        val swRegistry = ServiceWorkerRegistry()
+        val worker = swRegistry.register(extId, "abp-background.js", isMV3 = true)
+        worker.state = ServiceWorkerState.STARTING
+
+        val v8Backend = V8ServiceWorkerBackend(context, useIsolatedWorkerProcess = false)
+        val noopBackend = object : ServiceWorkerExecutionBackend {
+            override fun getBackendType(): ServiceWorkerBackendType = ServiceWorkerBackendType.V8
+            override fun startWorker(
+                parsedExtension: ParsedExtension,
+                scriptPath: String,
+                generationId: Int,
+                bootstrapScript: String,
+                isPrivate: Boolean,
+                onStartupResult: (WorkerStartupResult, String?) -> Unit
+            ) {}
+            override fun evaluateEvent(extensionId: String, generationId: Int, eventName: String, payload: Any?, callback: ((Boolean) -> Unit)?) {}
+            override fun stopWorker(extensionId: String) {}
+            override fun stopAll() {}
+            override fun isWorkerRunning(extensionId: String): Boolean = false
+            override fun getWorkerGeneration(extensionId: String): Int = 1
+            override fun setRuntimeBridgeProvider(provider: (Any) -> Any) {}
+            override fun setContextAwareRuntimeBridgeProvider(provider: (Any, ExtensionContextType) -> Any) {}
+            override fun setNetworkPermissionChecker(checker: (String, String, Boolean) -> Boolean) {}
+            override fun setOnWorkerCrashListener(listener: ((String, String) -> Unit)?) {}
+        }
+        val coordinator = Mv3ServiceWorkerLifecycleCoordinator(swRegistry)
+        val wakeController = ServiceWorkerWakeController(
+            serviceWorkerRegistry = swRegistry,
+            executionBackend = noopBackend,
+            extensionRegistry = registry,
+            bootstrapScriptProvider = { "" },
+            lifecyclePolicy = coordinator
+        )
+        val permissionAdapter = ExtensionPermissionAdapter(context).apply { setRegistry(registry) }
+        val permissionManager = PermissionManager(context, permissionAdapter).apply { setRegistry(registry) }
+        val router = ExtensionMessageRouter(bus, portManager, registry, permissionManager, wakeController)
+        v8Backend.setMessagingInfrastructure(
+            messageBus = bus,
+            portManager = portManager,
+            serviceWorkerRegistry = swRegistry,
+            wakeController = wakeController,
+            extensionRegistry = registry,
+            messageRouter = router
+        )
+
+        try {
+            // 1. Content script runtime.sendMessage -> must preserve url, origin, frameId, documentId, tab.id, tab.url
+            val csSender = ExtensionSender(
+                extensionId = extId,
+                tabId = "tab-uuid-adblock-1",
+                frameId = 0,
+                documentId = "doc_ad_1",
+                url = "https://news.example.com/article?id=42",
+                origin = "https://news.example.com",
+                contextType = ExtensionContextType.CONTENT_SCRIPT
+            )
+            router.handleSendMessage(
+                sender = csSender,
+                targetExtensionId = extId,
+                payload = JSONObject().put("type", "prefs.get"),
+                callbackId = "cb_cs_1",
+                expectsResponse = true
+            ) { _, _ -> }
+
+            // 2. Popup/UI runtime.sendMessage with synthetic WebView URL -> must canonicalize to chrome-extension://
+            val popupSender = ExtensionSender(
+                extensionId = extId,
+                url = "https://$extId.extension.orion.invalid/popup.html?tab=1",
+                origin = "https://$extId.extension.orion.invalid",
+                contextType = ExtensionContextType.POPUP
+            )
+            router.handleSendMessage(
+                sender = popupSender,
+                targetExtensionId = extId,
+                payload = JSONObject().put("type", "popup.init"),
+                callbackId = "cb_popup_1",
+                expectsResponse = true
+            ) { _, _ -> }
+
+            // 3. tabs.sendMessage targeting a tab -> must NOT be delivered to Service Worker runtime.onMessage
+            router.handleSendMessage(
+                sender = popupSender,
+                targetExtensionId = extId,
+                payload = JSONObject().put("type", "tab.ping"),
+                callbackId = "cb_tab_1",
+                expectsResponse = true,
+                targetTabId = "tab-uuid-adblock-1"
+            ) { _, _ -> }
+
+            // 4. Service Worker runtime.sendMessage to extension UI -> must NOT echo back to own SW
+            val swSender = ExtensionSender(
+                extensionId = extId,
+                url = "chrome-extension://$extId/abp-background.js",
+                origin = "chrome-extension://$extId",
+                contextType = ExtensionContextType.SERVICE_WORKER
+            )
+            router.handleSendMessage(
+                sender = swSender,
+                targetExtensionId = extId,
+                payload = JSONObject().put("type", "sw.broadcast"),
+                callbackId = "cb_sw_1",
+                expectsResponse = false
+            ) { _, _ -> }
+
+            assertEquals(2, worker.pendingEvents.size)
+
+            val csPayload = worker.pendingEvents[0].payload as JSONObject
+            val csDeliveredSender = csPayload.getJSONObject("sender")
+            assertEquals(extId, csDeliveredSender.getString("id"))
+            assertEquals("https://news.example.com/article?id=42", csDeliveredSender.getString("url"))
+            assertEquals("https://news.example.com", csDeliveredSender.getString("origin"))
+            assertEquals("doc_ad_1", csDeliveredSender.getString("documentId"))
+            assertEquals(0, csDeliveredSender.getInt("frameId"))
+            assertEquals("CONTENT_SCRIPT", csDeliveredSender.getString("contextType"))
+            val deliveredTab = csDeliveredSender.getJSONObject("tab")
+            assertEquals(TabIdMapper.getIntId("tab-uuid-adblock-1"), deliveredTab.getInt("id"))
+            assertEquals("https://news.example.com/article?id=42", deliveredTab.getString("url"))
+
+            val popupPayload = worker.pendingEvents[1].payload as JSONObject
+            val popupDeliveredSender = popupPayload.getJSONObject("sender")
+            assertEquals("chrome-extension://$extId/popup.html?tab=1", popupDeliveredSender.getString("url"))
+            assertEquals("chrome-extension://$extId", popupDeliveredSender.getString("origin"))
+            assertTrue(popupDeliveredSender.getString("url").startsWith("chrome-extension://$extId/"))
+        } finally {
+            wakeController.shutdown()
+        }
+    }
 }

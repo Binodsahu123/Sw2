@@ -217,5 +217,11 @@ class V8IpcAndTimeoutRegressionTest {
         assertTrue(script.contains("else if (init instanceof global.URLSearchParams)"))
         assertTrue(script.contains("global.URLSearchParams.prototype[Symbol.iterator]"))
         assertTrue(script.contains("this._searchParams._onChange = function(serialized)"))
+        assertTrue(script.contains("function __normalizeUrlPath(pathStr)"))
+        assertTrue(script.contains("global.URL.canParse = function(url, base)"))
+        assertTrue(script.contains("global.URL.parse = function(url, base)"))
+        assertTrue(script.contains("global.URL.prototype.toJSON = function()"))
+        assertTrue(script.contains("if (!(this instanceof __PatchedRegExp) && pattern instanceof __OrigRegExp && flags === undefined)"))
+        assertTrue(script.contains("__callHost('contextMenus.create', [createProps], cb)"))
     }
 }

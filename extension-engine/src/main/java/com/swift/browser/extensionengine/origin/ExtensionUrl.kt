@@ -125,7 +125,10 @@ object ExtensionUrl {
         return try {
             val uri = android.net.Uri.parse(urlStr)
             if (uri.scheme.isNullOrBlank() || uri.host.isNullOrBlank()) null
-            else "${uri.scheme}://${uri.host}"
+            else {
+                val portSuffix = if (uri.port > 0 && uri.port != 80 && uri.port != 443) ":${uri.port}" else ""
+                "${uri.scheme}://${uri.host}$portSuffix"
+            }
         } catch (_: Exception) {
             null
         }

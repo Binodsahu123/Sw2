@@ -326,19 +326,20 @@ class RuntimeBridge(
         return cachedWebViewUrl
     }
 
-    private suspend fun resolveWebViewUrl(): String? {
-        cachedWebViewUrl?.takeIf { it.isNotBlank() }?.let { return it }
-        val view = webView ?: return null
+    private suspend fun resolveWebViewUrl(explicitUrl: String? = null): String? {
+        explicitUrl?.takeIf { it.isNotBlank() && it != "about:blank" }?.let { return it }
+        val view = webView ?: return cachedWebViewUrl
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             return safeWebViewUrl()
         }
         val live = withContext(Dispatchers.Main.immediate) {
             runCatching { view.url }.getOrNull()
         }
-        if (!live.isNullOrBlank()) {
+        if (!live.isNullOrBlank() && live != "about:blank") {
             updateCurrentUrl(live)
+            return live
         }
-        return live ?: cachedWebViewUrl
+        return cachedWebViewUrl
     }
 
     private data class PendingBridgeRequest(
@@ -459,6 +460,31 @@ class RuntimeBridge(
             else -> tabId ?: delegate?.getActiveTabId()
         }
 
+        val effectiveUrl = when {
+            !url.isNullOrBlank() && url != "about:blank" -> url
+            contextType == ExtensionContextType.SERVICE_WORKER -> {
+                val swPath = registry.getExtension(extensionId)?.backgroundSpec?.serviceWorker
+                    ?.trim()?.removePrefix("/")?.ifBlank { "background.js" } ?: "background.js"
+                "chrome-extension://$extensionId/$swPath"
+            }
+            contextType == ExtensionContextType.BACKGROUND ||
+                contextType == ExtensionContextType.POPUP ||
+                contextType == ExtensionContextType.OPTIONS ||
+                contextType == ExtensionContextType.SIDE_PANEL ||
+                contextType == ExtensionContextType.DEVTOOLS ||
+                contextType == ExtensionContextType.OFFSCREEN_DOCUMENT ||
+                contextType == ExtensionContextType.EXTENSION_PAGE ||
+                ownExtensionId != null -> "chrome-extension://$extensionId/"
+            effectiveTabId != null -> findTabUrl(effectiveTabId) ?: url
+            else -> url
+        }
+        val effectiveOrigin = when {
+            parsedExtUrl != null -> "chrome-extension://${parsedExtUrl.extensionId}"
+            !origin.isNullOrBlank() && origin != "about:blank" -> origin
+            !effectiveUrl.isNullOrBlank() -> com.swift.browser.extensionengine.origin.ExtensionUrl.extractOrigin(effectiveUrl) ?: origin
+            else -> origin
+        }
+
         val effectiveFrameId = frameId ?: 0
         val effectiveDocumentId = documentId ?: effectiveTabId?.let { id ->
             webNavigationAdapter.stateMachine.getFrameIdentity(id, effectiveFrameId)?.documentId
@@ -469,12 +495,28 @@ class RuntimeBridge(
             windowId = null,
             frameId = effectiveFrameId,
             documentId = effectiveDocumentId,
-            url = url,
-            origin = origin,
+            url = effectiveUrl,
+            origin = effectiveOrigin,
             contextType = contextType,
             isPrivate = isPrivate,
             privateSessionId = privateSessionId
         )
+    }
+
+    private fun findTabUrl(targetTabId: String): String? {
+        val targetIntId = TabIdMapper.getIntId(targetTabId)
+        val allTabs = runCatching { delegate?.queryTabs(JSONObject()) }.getOrNull() ?: return null
+        for (i in 0 until allTabs.length()) {
+            val t = allTabs.optJSONObject(i) ?: continue
+            val tabInt = t.optInt("id", Int.MIN_VALUE)
+            val tabUuid = t.optString("uuid", "")
+            val idStr = t.opt("id")?.toString().orEmpty()
+            if (tabInt == targetIntId || tabUuid == targetTabId || idStr == targetTabId) {
+                val tabUrl = t.optString("url", "")
+                if (tabUrl.isNotBlank() && tabUrl != "about:blank") return tabUrl
+            }
+        }
+        return null
     }
 
     private fun validateCaller(extensionId: String, resolvedUrl: String? = null): Boolean {
@@ -547,9 +589,10 @@ class RuntimeBridge(
     fun postWebMessage(
         payloadJsonStr: String,
         callbackId: String = "",
-        replyProxy: JavaScriptReplyProxy? = null
+        replyProxy: JavaScriptReplyProxy? = null,
+        resolvedSourceUrl: String? = null
     ) {
-        postMessageInternal(payloadJsonStr, callbackId, replyProxy)
+        postMessageInternal(payloadJsonStr, callbackId, replyProxy, resolvedSourceUrl)
     }
 
     @JavascriptInterface
@@ -569,7 +612,8 @@ class RuntimeBridge(
     private fun postMessageInternal(
         payloadJsonStr: String,
         callbackId: String,
-        replyProxy: JavaScriptReplyProxy?
+        replyProxy: JavaScriptReplyProxy? = null,
+        resolvedSourceUrl: String? = null
     ) {
         val root = try {
             JSONObject(payloadJsonStr)
@@ -603,12 +647,14 @@ class RuntimeBridge(
         val extensionId = root.optString("extensionId", "")
         val args = root.optJSONArray("args") ?: JSONArray()
         val runtimeGenerationId = root.optString("runtimeGenerationId", "gen1")
+        val explicitUrl = resolvedSourceUrl?.takeIf { it.isNotBlank() && it != "about:blank" }
+            ?: root.optString("pageUrl", "").takeIf { it.isNotBlank() && it != "about:blank" }
 
         val startTime = System.currentTimeMillis()
         val extName = registry.getExtension(extensionId)?.name ?: extensionId
 
         bridgeScope.launch {
-            val resolvedUrl = resolveWebViewUrl()
+            val resolvedUrl = resolveWebViewUrl(explicitUrl)
             if (callbackId.isNotBlank()) {
                 val requestSender = buildSender(extensionId, resolvedUrl)
                 val pending = PendingBridgeRequest(
@@ -1157,7 +1203,15 @@ class RuntimeBridge(
     }
 
     override fun onMessageReceived(extensionId: String, senderTabId: String?, message: JSONObject, callbackId: String?, targetTabId: String?) {
-        val sender = ExtensionSender(extensionId = extensionId, tabId = senderTabId)
+        val rawSenderJson = message.optJSONObject("__sender__")
+        val sender = ExtensionSender(
+            extensionId = rawSenderJson?.optString("id", extensionId)?.ifBlank { extensionId } ?: extensionId,
+            tabId = senderTabId ?: message.optString("__senderTabId__", "").takeIf { it.isNotBlank() },
+            frameId = rawSenderJson?.optInt("frameId", 0) ?: 0,
+            documentId = rawSenderJson?.optString("documentId", "")?.takeIf { it.isNotBlank() },
+            url = rawSenderJson?.optString("url", "")?.takeIf { it.isNotBlank() },
+            origin = rawSenderJson?.optString("origin", "")?.takeIf { it.isNotBlank() }
+        )
         onStructuredMessageReceived(sender, message, callbackId, targetTabId)
     }
 

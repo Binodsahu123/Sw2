@@ -250,6 +250,8 @@ class ExtensionMessageRouter(
             put("__targetExtensionId__", msg.targetExtensionId)
             put("__senderExtensionId__", msg.sender.extensionId)
             put("__targetGenerationId__", msg.runtimeGenerationId)
+            put("__sender__", msg.sender.toJSONObject())
+            if (msg.sender.tabId != null) put("__senderTabId__", msg.sender.tabId)
             if (msg.targetTabId != null) put("__targetTabId__", msg.targetTabId)
             if (msg.targetFrameId != null) put("__targetFrameId__", msg.targetFrameId)
             if (msg.targetDocumentId != null) put("__targetDocumentId__", msg.targetDocumentId)

@@ -16,7 +16,8 @@ data class ContextMenuItem(
     var targetUrlPatterns: List<String>,
     var documentUrlPatterns: List<String> = emptyList(),
     var enabled: Boolean,
-    var visible: Boolean = true
+    var visible: Boolean = true,
+    var workerGeneration: Int = 0
 )
 
 class ExtensionContextMenusAdapter(
@@ -27,8 +28,18 @@ class ExtensionContextMenusAdapter(
     companion object {
         val itemsMap = ConcurrentHashMap<String, ContextMenuItem>() // key: "extId_itemId"
         private val autoIdGenerator = AtomicInteger(1)
+        private val activeWorkerGenerations = ConcurrentHashMap<String, Int>()
+
+        fun onWorkerGenerationStarted(extensionId: String, generationId: Int) {
+            val cleanId = extensionId.lowercase().trim()
+            if (cleanId.isNotBlank() && generationId > 0) {
+                activeWorkerGenerations[cleanId] = generationId
+            }
+        }
 
         fun cleanupExtensionState(extensionId: String) {
+            val cleanId = extensionId.lowercase().trim()
+            activeWorkerGenerations.remove(cleanId)
             val keysToRemove = itemsMap.keys().toList().filter { it.startsWith("${extensionId}_") }
             for (k in keysToRemove) {
                 itemsMap.remove(k)
@@ -82,8 +93,10 @@ class ExtensionContextMenusAdapter(
             "item_${autoIdGenerator.getAndIncrement()}"
         }
 
+        val currentGeneration = activeWorkerGenerations[ext.id] ?: 0
         val key = "${ext.id}_$itemId"
-        if (itemsMap.containsKey(key)) {
+        val existingItem = itemsMap[key]
+        if (existingItem != null && existingItem.workerGeneration == currentGeneration) {
             throw IllegalArgumentException("CONTEXT_MENU_DUPLICATE_ID")
         }
 
@@ -108,7 +121,10 @@ class ExtensionContextMenusAdapter(
 
         val contextsArr = createProperties.optJSONArray("contexts")
         val contexts = ArrayList<String>()
-        val validContexts = listOf("all", "page", "selection", "link", "editable", "image", "video", "audio", "frame")
+        val validContexts = listOf(
+            "all", "page", "selection", "link", "editable", "image", "video", "audio", "frame",
+            "launcher", "browser_action", "page_action", "action"
+        )
         if (contextsArr != null) {
             for (i in 0 until contextsArr.length()) {
                 val ctx = contextsArr.getString(i).lowercase()
@@ -135,7 +151,8 @@ class ExtensionContextMenusAdapter(
             targetUrlPatterns = patterns,
             documentUrlPatterns = documentPatterns,
             enabled = enabled,
-            visible = visible
+            visible = visible,
+            workerGeneration = currentGeneration
         )
         itemsMap[key] = item
         return JSONObject().put("status", "success").put("id", itemId)

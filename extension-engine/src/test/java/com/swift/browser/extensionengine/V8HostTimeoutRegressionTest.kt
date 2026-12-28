@@ -338,4 +338,59 @@ class V8HostTimeoutRegressionTest {
             }
         }
     }
+
+    @Test
+    fun contextMenusCreateReplacesStaleWorkerGenerationItemsWithoutDuplicateError() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val registry = ExtensionRegistryImpl()
+        val permAdapter = ExtensionPermissionAdapter(context).apply { setRegistry(registry) }
+        val permManager = PermissionManager(context, permAdapter).apply { setRegistry(registry) }
+        val eventManager = EventManager(MessageBus(), context)
+        val adapter = ExtensionContextMenusAdapter(permissionManager = permManager, registry = registry, eventManager = eventManager)
+        val extId = "adblockctxmenutest00000000000001"
+        ExtensionContextMenusAdapter.cleanupExtensionState(extId)
+        try {
+            registry.register(
+                ParsedExtension(
+                    id = extId,
+                    name = "AdBlock Context Menu Test",
+                    version = "1.0.0",
+                    manifestVersion = 3,
+                    permissions = listOf("contextMenus"),
+                    hostPermissions = emptyList(),
+                    manifestJson = """{"manifest_version":3,"name":"AdBlock Context Menu Test","version":"1.0.0"}"""
+                ),
+                ExtensionState.INSTALLED_ENABLED
+            )
+            val sender = ExtensionSender(extensionId = extId, contextType = ExtensionContextType.SERVICE_WORKER)
+            val props = org.json.JSONObject()
+                .put("id", "block_element")
+                .put("title", "Block this ad")
+                .put("contexts", org.json.JSONArray().put("all").put("action"))
+
+            ExtensionContextMenusAdapter.onWorkerGenerationStarted(extId, 1)
+            val gen1Res = adapter.create(sender, props)
+            assertEquals("success", gen1Res.getString("status"))
+            assertEquals("block_element", gen1Res.getString("id"))
+
+            // Same generation duplicate still throws CONTEXT_MENU_DUPLICATE_ID
+            var dupThrown = false
+            try {
+                adapter.create(sender, props)
+            } catch (e: IllegalArgumentException) {
+                dupThrown = (e.message == "CONTEXT_MENU_DUPLICATE_ID")
+            }
+            assertTrue("Duplicate create within same worker generation must throw", dupThrown)
+
+            // Restarted worker generation=2 cleanly replaces generation=1 item instead of crashing
+            ExtensionContextMenusAdapter.onWorkerGenerationStarted(extId, 2)
+            val gen2Res = adapter.create(sender, org.json.JSONObject(props.toString()).put("title", "Block this ad (v2)"))
+            assertEquals("success", gen2Res.getString("status"))
+            assertEquals("block_element", gen2Res.getString("id"))
+            assertEquals("Block this ad (v2)", ExtensionContextMenusAdapter.itemsMap["${extId}_block_element"]?.title)
+            assertEquals(2, ExtensionContextMenusAdapter.itemsMap["${extId}_block_element"]?.workerGeneration)
+        } finally {
+            ExtensionContextMenusAdapter.cleanupExtensionState(extId)
+        }
+    }
 }

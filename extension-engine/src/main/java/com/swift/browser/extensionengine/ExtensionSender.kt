@@ -43,12 +43,26 @@ data class ExtensionSender(
     }
 
     fun toJSONObject(): JSONObject {
+        val parsedExt = com.swift.browser.extensionengine.origin.ExtensionUrl.parseExtensionUrl(url)
+        val canonicalUrl = if (parsedExt != null && parsedExt.isWebViewUrl && url != null) {
+            val suffixIdx = url.indexOfAny(charArrayOf('?', '#'))
+            if (suffixIdx >= 0) parsedExt.canonicalUrl + url.substring(suffixIdx) else parsedExt.canonicalUrl
+        } else {
+            url
+        }
+        val canonicalOrigin = when {
+            origin != null && parsedExt != null && origin.contains(com.swift.browser.extensionengine.origin.ExtensionUrl.WEBVIEW_HOST_SUFFIX) ->
+                "chrome-extension://${parsedExt.extensionId}"
+            origin != null -> origin
+            canonicalUrl != null -> com.swift.browser.extensionengine.origin.ExtensionUrl.extractOrigin(canonicalUrl)
+            else -> null
+        }
         return JSONObject().apply {
             put("id", extensionId)
             if (extensionVersion != null) put("version", extensionVersion)
             if (manifestVersion != null) put("manifestVersion", manifestVersion)
-            if (url != null) put("url", url)
-            if (origin != null) put("origin", origin)
+            if (canonicalUrl != null) put("url", canonicalUrl)
+            if (canonicalOrigin != null) put("origin", canonicalOrigin)
             if (frameId != null) put("frameId", frameId)
             if (documentId != null) put("documentId", documentId)
             put("contextType", contextType.name)
@@ -61,7 +75,7 @@ data class ExtensionSender(
                 val numericTabId = TabIdMapper.getIntId(tabId)
                 val tabObj = JSONObject().apply {
                     put("id", numericTabId)
-                    if (url != null) put("url", url)
+                    if (canonicalUrl != null) put("url", canonicalUrl)
                     if (windowId != null) {
                         put("windowId", windowId.toIntOrNull() ?: 1)
                     } else {
