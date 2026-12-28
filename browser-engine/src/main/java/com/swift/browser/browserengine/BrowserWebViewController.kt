@@ -134,6 +134,10 @@ class BrowserWebViewController(
 
                 // FIRST: Set private profile & WebViewCompat before settings & bridges
                 privateModeEngine.configureWebViewForPrivateMode(this, finalSessionId)
+                runCatching {
+                    com.swift.browser.extensionengine.ExtensionEngineApi.getInstance(context)
+                        .syncWebViewCustomHeaders(pName)
+                }
             }
 
             // THEN: Apply WebSettings
@@ -243,13 +247,6 @@ class BrowserWebViewController(
                 webRtcBridgeInstance,
                 com.swift.browser.browserengine.webrtc.WebRtcRuntimeManager.INTERFACE_NAME
             )
-            // Commented out legacy Kiwi bridge injection (using active :extension-engine + :extension-v8-runtime)
-            /*
-            addJavascriptInterface(
-                com.swift.browser.kiwiextension.KiwiExtensionEngineProvider.getInstance(context).uiHost,
-                "KiwiDevPrivateBridge"
-            )
-            */
 
             // Initialize Extension Bridge & Content Script Hooks
             try {
@@ -379,19 +376,8 @@ class BrowserWebViewController(
                 true
             }
 
-            // Download Listener (using unified ExtensionWebStoreManager + ExtensionEngineApi; Kiwi hook commented out)
+            // Download Listener (using unified ExtensionWebStoreManager + ExtensionEngineApi)
             setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
-                /*
-                if (com.swift.browser.kiwiextension.KiwiNativeCoreBridge.isExtensionDownload(
-                        url = url,
-                        mimeType = mimetype ?: "",
-                        contentDisposition = contentDisposition ?: ""
-                    )
-                ) {
-                    com.swift.browser.kiwiextension.KiwiExtensionEngineProvider.getInstance(context)
-                        .promptCrxOrZipUrlInstall(url)
-                } else
-                */
                 if (com.swift.browser.extensionengine.ExtensionWebStoreManager.isDirectCrxDownloadUrl(
                         url = url,
                         mimeType = mimetype,
@@ -420,12 +406,6 @@ class BrowserWebViewController(
                     view: WebView?,
                     request: WebResourceRequest?
                 ): WebResourceResponse? {
-                    /* Commented out duplicate Kiwi intercept hook
-                    if (request != null) {
-                        com.swift.browser.kiwiextension.KiwiExtensionEngineProvider.getInstance(context)
-                            .shouldInterceptRequest(request, getTab(tabId)?.url ?: "")?.let { return it }
-                    }
-                    */
                     val result = callbackEngine.shouldInterceptRequest(
                         context = context,
                         view = view,
@@ -541,7 +521,6 @@ class BrowserWebViewController(
                         try {
                             val isPrivate = getTab(tabId)?.isPrivate ?: false
                             com.swift.browser.extensionengine.ExtensionEngineApi.getInstance(context).onPageCommitVisible(view, url, tabId, isPrivate)
-                            // com.swift.browser.kiwiextension.KiwiExtensionEngineProvider.getInstance(context).onPageCommitVisible(view, url)
                         } catch (e: Exception) {
                             e.printStackTrace()
                         }
@@ -574,7 +553,6 @@ class BrowserWebViewController(
                         try {
                             val isPrivate = getTab(tabId)?.isPrivate ?: false
                             com.swift.browser.extensionengine.ExtensionEngineApi.getInstance(context).onPageFinished(view, url, tabId, isPrivate)
-                            // com.swift.browser.kiwiextension.KiwiExtensionEngineProvider.getInstance(context).onPageFinished(view, url)
                         } catch (e: Exception) {
                             e.printStackTrace()
                         }

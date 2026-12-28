@@ -129,8 +129,6 @@ class BrowserNavigationEngine(private val stateEngine: BrowserStateEngine) {
                 finalUrl.equals("swift://extensions", ignoreCase = true)
             ) {
                 webView.post {
-                    // Commented out legacy Kiwi UI host; route extension manager URLs to active ExtensionEngineApi
-                    // webView.loadUrl(com.swift.browser.kiwiextension.KiwiExtensionUiHost.MANAGER_URL)
                     com.swift.browser.extensionengine.ExtensionEngineApi
                         .getInstance(webView.context.applicationContext)
                         .openManagerUi()

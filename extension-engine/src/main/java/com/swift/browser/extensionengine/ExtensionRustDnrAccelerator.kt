@@ -7,6 +7,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
@@ -36,7 +38,14 @@ class ExtensionRustDnrAccelerator(
     },
     private val isUnderSevereMemoryPressure: () -> Boolean = { defaultMemoryPressureCheck() },
     private val maxOffloadedPayloadBytes: Int = DEFAULT_MAX_OFFLOADED_PAYLOAD_BYTES,
-    private val onEngineReady: (() -> Unit)? = null
+    private val onEngineReady: (() -> Unit)? = null,
+    private val createEngineFromDat: (ByteArray) -> Long = { datBytes ->
+        BraveAdBlockNativeBridge.nativeCreateEngineFromDat(datBytes, null)
+    },
+    private val serializeEngine: (Long) -> ByteArray? = { handle ->
+        BraveAdBlockNativeBridge.nativeSerializeEngine(handle)
+    },
+    private val datCacheDir: File? = null
 ) {
     private data class EngineState(
         val generationKey: Long,
@@ -79,10 +88,14 @@ class ExtensionRustDnrAccelerator(
                 }
 
                 val covered = HashSet<String>()
-                val builder = StringBuilder(4096)
+                val digest = runCatching { MessageDigest.getInstance("SHA-256") }.getOrNull()
+                val newlineByte = byteArrayOf('\n'.code.toByte())
+                var projectedBytes = 0
                 var offloadedCount = 0
                 var budgetExceeded = false
 
+                // Pass 1: Stream offloaded ABP filter lines into a SHA-256 cache digest and check
+                // payload budget before allocating any multi-megabyte filter string on the JVM heap.
                 for (snapshot in snapshotCopy) {
                     if (pendingGeneration.get() != requestSeq) return@launch
                     var hasAny = false
@@ -90,13 +103,16 @@ class ExtensionRustDnrAccelerator(
                         if (!compiled.isRustOffloadableBlock) continue
                         val lines = toAbpBlockFilters(compiled.rule) ?: continue
                         for (line in lines) {
-                            val projectedBytes = builder.length + line.length + 1
-                            if (projectedBytes > maxOffloadedPayloadBytes) {
+                            val addBytes = (if (offloadedCount > 0) 1 else 0) + line.length
+                            if (projectedBytes + addBytes > maxOffloadedPayloadBytes) {
                                 budgetExceeded = true
                                 break
                             }
-                            if (builder.isNotEmpty()) builder.append('\n')
-                            builder.append(line)
+                            if (digest != null) {
+                                if (offloadedCount > 0) digest.update(newlineByte)
+                                digest.update(line.toByteArray(Charsets.UTF_8))
+                            }
+                            projectedBytes += addBytes
                             offloadedCount++
                             hasAny = true
                         }
@@ -122,15 +138,41 @@ class ExtensionRustDnrAccelerator(
                     return@launch
                 }
 
-                val payloadText = builder.toString()
-                builder.setLength(0)
-
-                val handle = try {
-                    createEngine(arrayOf(payloadText))
-                } catch (err: Throwable) {
-                    android.util.Log.e("ExtensionRustDnr", "Failed building native adblock-rust DNR engine", err)
-                    0L
+                val cacheHash = digest?.digest()?.joinToString("") { "%02x".format(it) }
+                var handle = tryLoadCachedDatEngine(datCacheDir, cacheHash, requestSeq)
+                if (pendingGeneration.get() != requestSeq) {
+                    if (handle != 0L) runCatching { destroyEngine(handle) }
+                    return@launch
                 }
+
+                if (handle == 0L) {
+                    val builder = StringBuilder((projectedBytes + 32).coerceAtLeast(256))
+                    for (snapshot in snapshotCopy) {
+                        if (pendingGeneration.get() != requestSeq) return@launch
+                        for (compiled in snapshot.compiledRules) {
+                            if (!compiled.isRustOffloadableBlock) continue
+                            val lines = toAbpBlockFilters(compiled.rule) ?: continue
+                            for (line in lines) {
+                                if (builder.isNotEmpty()) builder.append('\n')
+                                builder.append(line)
+                            }
+                        }
+                    }
+
+                    val payloadText = builder.toString()
+                    builder.setLength(0)
+
+                    handle = try {
+                        createEngine(arrayOf(payloadText))
+                    } catch (err: Throwable) {
+                        android.util.Log.e("ExtensionRustDnr", "Failed building native adblock-rust DNR engine", err)
+                        0L
+                    }
+                    if (handle != 0L && pendingGeneration.get() == requestSeq) {
+                        persistDatEngine(datCacheDir, cacheHash, handle)
+                    }
+                }
+
                 if (handle == 0L) {
                     clearActiveHandleForSequence(requestSeq)
                     return@launch
@@ -164,6 +206,62 @@ class ExtensionRustDnrAccelerator(
                 }
                 onEngineReady?.invoke()
             }
+        }
+    }
+
+    private fun tryLoadCachedDatEngine(cacheDir: File?, cacheHash: String?, requestSeq: Long): Long {
+        if (cacheDir == null || cacheHash.isNullOrBlank()) return 0L
+        val datFile = File(cacheDir, "$DAT_FILE_PREFIX$cacheHash$DAT_FILE_EXT")
+        if (!datFile.isFile || datFile.length() <= 0L) return 0L
+        val datBytes = runCatching { datFile.readBytes() }.getOrNull() ?: return 0L
+        if (datBytes.isEmpty() || pendingGeneration.get() != requestSeq || isUnderSevereMemoryPressure()) {
+            return 0L
+        }
+        val handle = try {
+            createEngineFromDat(datBytes)
+        } catch (err: Throwable) {
+            android.util.Log.w("ExtensionRustDnr", "Failed loading cached .dat DNR engine; rebuilding from lists", err)
+            0L
+        }
+        if (handle == 0L) {
+            runCatching { datFile.delete() }
+            return 0L
+        }
+        runCatching { datFile.setLastModified(System.currentTimeMillis()) }
+        pruneOldDatFiles(cacheDir, keepName = datFile.name)
+        return handle
+    }
+
+    private fun persistDatEngine(cacheDir: File?, cacheHash: String?, handle: Long) {
+        if (cacheDir == null || cacheHash.isNullOrBlank() || handle == 0L) return
+        val serialized = runCatching { serializeEngine(handle) }.getOrNull() ?: return
+        if (serialized.isEmpty()) return
+        try {
+            if (!cacheDir.exists()) cacheDir.mkdirs()
+            val target = File(cacheDir, "$DAT_FILE_PREFIX$cacheHash$DAT_FILE_EXT")
+            val tmp = File(cacheDir, "${target.name}.tmp")
+            tmp.writeBytes(serialized)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(serialized)
+                tmp.delete()
+            }
+            pruneOldDatFiles(cacheDir, keepName = target.name)
+        } catch (err: Throwable) {
+            android.util.Log.w("ExtensionRustDnr", "Failed writing DNR .dat cache file", err)
+        }
+    }
+
+    private fun pruneOldDatFiles(cacheDir: File, keepName: String) {
+        runCatching {
+            val files = cacheDir.listFiles { f ->
+                f.isFile && f.name.startsWith(DAT_FILE_PREFIX) && f.name.endsWith(DAT_FILE_EXT)
+            } ?: return
+            if (files.size <= MAX_CACHED_DAT_FILES) return
+            files.filter { it.name != keepName }
+                .sortedBy { it.lastModified() }
+                .take((files.size - MAX_CACHED_DAT_FILES).coerceAtLeast(0))
+                .forEach { runCatching { it.delete() } }
         }
     }
 
@@ -248,6 +346,9 @@ class ExtensionRustDnrAccelerator(
 
     companion object {
         private const val DEFAULT_MAX_OFFLOADED_PAYLOAD_BYTES = 12 * 1024 * 1024 // 12 MiB
+        private const val DAT_FILE_PREFIX = "dnr_"
+        private const val DAT_FILE_EXT = ".dat"
+        private const val MAX_CACHED_DAT_FILES = 3
 
         private fun defaultMemoryPressureCheck(): Boolean {
             return try {

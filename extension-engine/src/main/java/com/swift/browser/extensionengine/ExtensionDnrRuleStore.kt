@@ -164,6 +164,17 @@ class ExtensionDnrRuleStore(private val context: Context? = null) {
     }
 
     /**
+     * Directory for serialized `adblock-rust` FlatBuffers `.dat` DNR snapshots.
+     * Returns `null` when running in host JVM unit tests without an Android `Context`.
+     */
+    fun rustDatCacheDir(): File? {
+        val ctx = context ?: return null
+        val dir = File(ctx.cacheDir, "orion_rust_dnr_dat_v1")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    /**
      * Atomically updates dynamic rules for an extension.
      */
     @Synchronized

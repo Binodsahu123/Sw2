@@ -1781,6 +1781,10 @@ class ExtensionEngineApi private constructor(private val context: Context) {
         (extensionManager.engine as? ExtensionEngineImpl)?.revokeActiveTabForTab(tabId, newUrl)
     }
 
+    fun syncWebViewCustomHeaders(profileName: String? = null) {
+        (extensionManager.engine as? ExtensionEngineImpl)?.syncWebViewCustomHeaders(profileName)
+    }
+
     fun applyContentSettingsToWebView(webView: WebView, url: String) {
         (extensionManager.engine as? ExtensionEngineImpl)?.applyContentSettingsToWebView(webView, url)
     }

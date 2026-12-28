@@ -71,29 +71,23 @@ Android par extension-capable browser banane ke **sirf 2 real architectural appr
 
 ---
 
-## 5. Phased Implementation Plan (Codebase Roadmap)
+## 5. Phased Implementation Plan (Codebase Roadmap & Implementation Status)
 
-### Phase 1 — Immediate Runtime Parity Fixes (`:extension-engine` + `:extension-v8-runtime` ONLY)
-*(Unblocking AdBlock — block ads across the web & MV3 extensions right now without breaking unrelated modules)*
-1. **Fix `runtime.onMessage` `MessageSender` parity (`V8ServiceWorkerBackend` + `ExtensionMessageRouter` + UI/content senders):**
-   - Override `onStructuredMessageReceived(sender: ExtensionSender, ...)` in `V8ServiceWorkerBackend` and populate complete Chrome `MessageSender` fields: `id`, `url`, `origin`, `frameId`, `documentId`, `contextType`, and `tab` (`id`, `url`, `windowId`).
-   - Fixes AdBlock's `TypeError: Invalid URL:` (`getSenderOrigin`) and `Cannot read properties of undefined (reading 'startsWith')` (`isTrustedSender`).
-2. **Fix `contextMenus.create` across Service Worker restarts (`ExtensionContextMenusAdapter` + bootstrap):**
-   - Handle SW lifecycle restarts / duplicate IDs cleanly per Chrome semantics so background restart (`generation=2`) does not crash extension initialization with `CONTEXT_MENU_DUPLICATE_ID`.
-3. **Fix `scripting.removeCSS` / `scripting.insertCSS` Chrome parity (`ExtensionScriptingAdapter`):**
-   - Treat `removeCSS` on non-tracked/navigated tabs cleanly (Chrome resolves instead of crashing extension pipelines) and handle empty CSS/element-hiding edge cases safely without breaking explicit invalid-input tests.
-4. **Trace & fix `RemoteConfigSchema` / `[ipm]: No remote configuration` (`abp-background.js:93703`):**
-   - Audit `URL`, JSON Schema / AJV compatibility, `chrome.storage`, and local resource `fetch` paths so AdBlock initializes IPM & remote config schema cleanly.
+### Phase 1 — Immediate Runtime Parity Fixes (`0a17284`, Implemented)
+- [x] **Fix `runtime.onMessage` `MessageSender` parity (`V8ServiceWorkerBackend` + `ExtensionMessageRouter` + `ContentScriptManager` + `RuntimeBridge` + UI/content senders):** Populate full Chrome `MessageSender` (`id`, `url`, `origin`, `frameId`, `documentId`, `contextType`, `tab: { id, url, windowId }`).
+- [x] **Fix `contextMenus.create` across Service Worker restarts (`ExtensionContextMenusAdapter` + `V8WorkerBootstrap`):** Synchronously return menu ID, suppress duplicate-ID unhandled promise rejections when no callback is provided, and replace stale-generation entries across SW restarts (`generation > 1`).
+- [x] **Fix `URL`, `URLSearchParams`, `RegExp(rx)` & `scripting.removeCSS` (`V8WorkerBootstrap` + `ExtensionScriptingAdapter`):** Path normalization (`//host`, relative `.`/`..`, query/hash inheritance, `toJSON`/`canParse`/`parse`), non-`new` `RegExp(rx)` identity, and graceful no-op `removeCSS` on navigated/untracked tabs.
 
-### Phase 2 — Upgrade Extension DNR to True Rust `.dat` FlatBuffers Cache
-*(Separate step after Phase 1 verification)*
-- Replace repeated plain-text `nativeCreateEngineFromLists` rebuilds + 12 MiB string buffer in `ExtensionRustDnrAccelerator` with **install-time compilation + `nativeSerializeEngine` cached `.dat` files** loaded via `nativeCreateEngineFromDat`.
-- Expand offloaded static rule support and pair `libswift_extension_core.so` (`kiwi_dnr_matcher.cpp`) for non-ABP rules (`allow`, `redirect`, `regexFilter`) to minimize Kotlin GC pressure.
+### Phase 2 — Upgrade Extension DNR to True Rust `.dat` FlatBuffers Cache & C++ Pattern Acceleration (Implemented)
+- [x] Stream offloaded ABP static `block` filters into a SHA-256 cache digest and byte-budget check BEFORE allocating multi-MB filter strings in `ExtensionRustDnrAccelerator`.
+- [x] Persist serialized FlatBuffers `.dat` snapshots (`BraveAdBlockNativeBridge.nativeSerializeEngine`) into `ExtensionDnrRuleStore.rustDatCacheDir()` (`orion_rust_dnr_dat_v1`) and load directly on subsequent builds/restarts via `nativeCreateEngineFromDat` with automatic corrupt-file recovery and 3-file LRU pruning.
+- [x] Upgrade C++ `KiwiDnrMatcher` (`libswift_extension_core.so`) with bounded compiled `std::regex` caching (`MatchesRegex`, `SetExtensionRules`) and close the fallback gap when `CompiledDnrRule.compiledRegex == null` in `ExtensionDnrAdapter`.
 
-### Phase 3 — Native WebView Header Injection (`androidx.webkit:1.17.0`)
-*(Touches `:browser-engine` — only when approved for Phase 3)*
-- Wire static DNR `modifyHeaders` rules via `Profile.addCustomHeader` (available in `androidx.webkit` >= 1.15.0; current repo uses `1.17.0`) directly inside Chromium's network pipeline without OkHttp proxying.
-- **Honest Caveat:** Dynamic per-request header modification on WebView traffic depends on newer `androidx.webkit` experimental APIs (`addHeaderInterceptor` in `1.19.0-alpha+`), and arbitrary HTTP `3xx` subresource redirects remain a stock Android `WebView` limitation unless building custom Chromium (Option A).
+### Phase 3 — Native WebView Header Injection (`androidx.webkit:1.17.0` `CustomHeader`, Implemented)
+- [x] Add `ExtensionWebViewCustomHeaderSync` converting enabled static/origin-scoped DNR `modifyHeaders` (`requestHeaders` `set`/`append`) into Chromium `CustomHeader` objects on active normal & private WebView `Profile` instances (`Profile.addCustomHeader` / `clearCustomHeader` guarded by `MULTI_PROFILE` & `CUSTOM_REQUEST_HEADERS`).
+- [x] Enforce `ExtensionPermissionAdapter` host permissions, `isAllowedInPrivate` session isolation (`BrowserWebViewController` + `ExtensionEngineImpl.setAllowedInPrivate`), DNR priority precedence, and clean header revocation on extension disable/uninstall.
+- **Honest Caveat:** Stock Android `WebView` (`webkit:1.17.0`) supports static origin-scoped request header injection; per-request conditional/response header mutations and `remove` operations continue running in `:v8worker` `fetch`, while arbitrary HTTP `3xx` subresource redirects remain a stock Android `WebView` boundary.
 
-### Phase 4 — Single Authoritative Engine Cleanup
-- Consolidate or cleanly remove dormant `:kiwi-extension-engine` references once all tests & real-device E2E checks (AdBlock, uBlock Origin Lite, Urban VPN Proxy) pass on the unified pipeline.
+### Phase 4 — Single Authoritative Engine Cleanup (Implemented)
+- [x] Remove dormant commented `:kiwi-extension-engine` build/dependency/bridge/UI hooks from `settings.gradle.kts`, `browser-engine/build.gradle.kts`, `BrowserWebViewController.kt`, `BrowserNavigationEngine.kt`, and `BrowserScreen.kt` so `:extension-engine` + `:extension-v8-runtime` + `:adblock-rust-engine` form the single active runtime path (preserving `kiwi-extension-engine/` source files dormant on disk untouched).
+- [x] Update `ExtensionCapabilityMatrix` (`declarativeNetRequest`) and verify all phases with `ThreeLayerRustAndWebViewHeaderTest`.

@@ -2,7 +2,9 @@
 #define KIWI_DNR_MATCHER_H
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
+#include <regex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -41,6 +43,7 @@ struct KiwiDnrRule {
     std::vector<std::string> resourceTypes;
     std::vector<std::string> excludedResourceTypes;
     bool caseSensitive = false;
+    std::shared_ptr<const std::regex> compiledRegex;
 };
 
 struct KiwiDnrMatchResult {
@@ -71,6 +74,10 @@ public:
                                  bool caseSensitive);
 
     static bool IsRegexSupported(const std::string& pattern, bool caseSensitive);
+
+    static bool MatchesRegex(const std::string& pattern,
+                             const std::string& url,
+                             bool caseSensitive);
 
 private:
     KiwiDnrMatcher() = default;

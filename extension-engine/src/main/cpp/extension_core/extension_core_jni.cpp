@@ -471,6 +471,17 @@ Java_com_swift_browser_extensionengine_nativecore_NativeExtensionCoreBridge_nati
     }
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_swift_browser_extensionengine_nativecore_NativeExtensionCoreBridge_nativeDnrMatchesRegex(
+    JNIEnv* env, jobject, jstring regex, jstring url, jboolean caseSensitive) {
+    try {
+        return swift::extension::KiwiDnrMatcher::MatchesRegex(
+            JString(env, regex), JString(env, url), caseSensitive == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+    } catch (...) {
+        return JNI_FALSE;
+    }
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_swift_browser_extensionengine_nativecore_NativeExtensionCoreBridge_nativeDnrClearExtension(
     JNIEnv* env, jobject, jstring extId) {

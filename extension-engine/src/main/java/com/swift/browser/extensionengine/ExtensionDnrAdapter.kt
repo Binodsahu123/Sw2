@@ -22,8 +22,10 @@ class ExtensionDnrAdapter(
     val ruleStore: ExtensionDnrRuleStore = ExtensionDnrRuleStore()
 ) {
     internal var rustAccelerator: ExtensionRustDnrAccelerator = ExtensionRustDnrAccelerator(
+        datCacheDir = ruleStore.rustDatCacheDir(),
         onEngineReady = { clearDecisionCache() }
     )
+    internal var customHeaderSync: ExtensionWebViewCustomHeaderSync? = ExtensionWebViewCustomHeaderSync()
 
     init {
         if (ruleStore.getAllSnapshots().isNotEmpty()) {
@@ -33,12 +35,25 @@ class ExtensionDnrAdapter(
 
     private fun scheduleRustRebuild() {
         val currentSnapshots = ruleStore.getAllSnapshots()
+        syncWebViewCustomHeaders(snapshots = currentSnapshots)
         if (currentSnapshots.isEmpty()) {
             rustAccelerator.teardown()
             return
         }
         val aggregateGen = currentSnapshots.fold(17L) { acc, s -> 31L * acc + s.generationId }
         rustAccelerator.rebuildAsync(currentSnapshots, aggregateGen)
+    }
+
+    fun syncWebViewCustomHeaders(
+        snapshots: List<DnrRuleSnapshot> = ruleStore.getAllSnapshots(),
+        targetProfileName: String? = null
+    ) {
+        val sync = customHeaderSync ?: return
+        if (targetProfileName != null) {
+            sync.syncProfile(targetProfileName, snapshots, registry, permissionAdapter)
+        } else {
+            sync.syncSnapshots(snapshots, registry, permissionAdapter)
+        }
     }
 
     fun deactivateExtension(extensionId: String) {
@@ -582,11 +597,19 @@ class ExtensionDnrAdapter(
             }
         }
 
-        // Regex filter matching
+        // Regex filter matching (prefer precompiled Pattern, then C++ KiwiDnrMatcher cache, then ART Regex)
         if (compiled.compiledRegex != null) {
             if (!compiled.compiledRegex.matcher(url).find()) {
                 return false
             }
+        } else if (!cond.regexFilter.isNullOrBlank()) {
+            val matched = com.swift.browser.extensionengine.nativecore.NativeExtensionCoreBridge
+                .dnrMatchesRegex(cond.regexFilter, url, cond.isUrlFilterCaseSensitive)
+                ?: runCatching {
+                    val opts = if (cond.isUrlFilterCaseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+                    Regex(cond.regexFilter, opts).containsMatchIn(url)
+                }.getOrDefault(false)
+            if (!matched) return false
         }
 
         return true

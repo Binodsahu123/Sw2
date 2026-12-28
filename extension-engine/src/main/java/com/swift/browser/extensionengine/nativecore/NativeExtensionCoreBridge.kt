@@ -252,6 +252,11 @@ object NativeExtensionCoreBridge {
         return runCatching { nativeDnrIsRegexSupported(regex, caseSensitive) }.getOrNull()
     }
 
+    fun dnrMatchesRegex(regex: String, url: String, caseSensitive: Boolean): Boolean? {
+        if (!ensureLoaded()) return null
+        return runCatching { nativeDnrMatchesRegex(regex, url, caseSensitive) }.getOrNull()
+    }
+
     fun dnrClearExtension(extensionId: String) {
         if (!ensureLoaded()) return
         runCatching { nativeDnrClearExtension(extensionId) }
@@ -534,6 +539,7 @@ object NativeExtensionCoreBridge {
     ): String
     private external fun nativeDnrMatchesUrlFilter(filter: String, url: String, caseSensitive: Boolean): Boolean
     private external fun nativeDnrIsRegexSupported(regex: String, caseSensitive: Boolean): Boolean
+    private external fun nativeDnrMatchesRegex(regex: String, url: String, caseSensitive: Boolean): Boolean
     private external fun nativeDnrClearExtension(extId: String)
     private external fun nativeDnsResolve(hostname: String): String
     private external fun nativeSocketCreate(extId: String, socketType: Int, persistent: Boolean, name: String, bufferSize: Int): Int

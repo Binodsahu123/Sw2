@@ -12,6 +12,40 @@ constexpr size_t kMaxRulesPerExtension = 100000;
 constexpr size_t kMaxFilterBytes = 2048;
 constexpr size_t kMaxUrlBytes = 16384;
 constexpr size_t kMaxMatchSteps = 65536;
+constexpr size_t kMaxCachedRegexEntries = 256;
+
+std::mutex& RegexCacheMutex() {
+    static std::mutex* m = new std::mutex();
+    return *m;
+}
+
+std::unordered_map<std::string, std::shared_ptr<const std::regex>>& RegexCacheMap() {
+    static auto* cache = new std::unordered_map<std::string, std::shared_ptr<const std::regex>>();
+    return *cache;
+}
+
+std::shared_ptr<const std::regex> GetOrCompileCachedRegex(const std::string& pattern, bool caseSensitive) {
+    if (pattern.empty() || pattern.size() > 1024) return nullptr;
+    const std::string key = std::string(caseSensitive ? "1:" : "0:") + pattern;
+    {
+        std::lock_guard<std::mutex> lock(RegexCacheMutex());
+        auto& cache = RegexCacheMap();
+        auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+    }
+    try {
+        auto flags = std::regex::ECMAScript;
+        if (!caseSensitive) flags |= std::regex::icase;
+        auto compiled = std::make_shared<const std::regex>(pattern, flags);
+        std::lock_guard<std::mutex> lock(RegexCacheMutex());
+        auto& cache = RegexCacheMap();
+        if (cache.size() >= kMaxCachedRegexEntries) cache.clear();
+        cache[key] = compiled;
+        return compiled;
+    } catch (...) {
+        return nullptr;
+    }
+}
 
 std::string ToLowerAscii(std::string s) {
     for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -132,6 +166,11 @@ void KiwiDnrMatcher::SetExtensionRules(const std::string& extensionId,
     if (rules.size() > kMaxRulesPerExtension) {
         rules.resize(kMaxRulesPerExtension);
     }
+    for (auto& rule : rules) {
+        if (!rule.regexFilter.empty() && !rule.compiledRegex) {
+            rule.compiledRegex = GetOrCompileCachedRegex(rule.regexFilter, rule.caseSensitive);
+        }
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     if (rules.empty()) {
         m_rulesByExtension.erase(extensionId);
@@ -210,12 +249,17 @@ bool KiwiDnrMatcher::MatchesUrlFilter(const std::string& rawFilter,
 }
 
 bool KiwiDnrMatcher::IsRegexSupported(const std::string& pattern, bool caseSensitive) {
-    if (pattern.empty() || pattern.size() > 1024) return false;
+    return GetOrCompileCachedRegex(pattern, caseSensitive) != nullptr;
+}
+
+bool KiwiDnrMatcher::MatchesRegex(const std::string& pattern,
+                                  const std::string& url,
+                                  bool caseSensitive) {
+    if (url.empty() || url.size() > kMaxUrlBytes) return false;
+    auto compiled = GetOrCompileCachedRegex(pattern, caseSensitive);
+    if (!compiled) return false;
     try {
-        auto flags = std::regex::ECMAScript;
-        if (!caseSensitive) flags |= std::regex::icase;
-        std::regex re(pattern, flags);
-        return true;
+        return std::regex_search(url, *compiled);
     } catch (...) {
         return false;
     }
@@ -280,11 +324,12 @@ KiwiDnrMatchResult KiwiDnrMatcher::EvaluateRequest(const std::string& url,
                 continue;
             }
             if (!rule.regexFilter.empty()) {
+                auto compiled = rule.compiledRegex
+                    ? rule.compiledRegex
+                    : GetOrCompileCachedRegex(rule.regexFilter, rule.caseSensitive);
+                if (!compiled) continue;
                 try {
-                    auto flags = std::regex::ECMAScript;
-                    if (!rule.caseSensitive) flags |= std::regex::icase;
-                    std::regex re(rule.regexFilter, flags);
-                    if (!std::regex_search(url, re)) continue;
+                    if (!std::regex_search(url, *compiled)) continue;
                 } catch (...) {
                     continue;
                 }

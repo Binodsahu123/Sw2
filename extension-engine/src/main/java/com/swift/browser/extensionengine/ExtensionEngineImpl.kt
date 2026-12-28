@@ -1289,6 +1289,11 @@ class ExtensionEngineImpl(
 
     override fun setAllowedInPrivate(id: String, allowed: Boolean) {
         permissionManager.setAllowedInPrivate(id, allowed)
+        runCatching { dnrAdapter.syncWebViewCustomHeaders() }
+    }
+
+    fun syncWebViewCustomHeaders(profileName: String? = null) {
+        runCatching { dnrAdapter.syncWebViewCustomHeaders(targetProfileName = profileName) }
     }
 
     override fun isAllowedInPrivate(id: String): Boolean {
