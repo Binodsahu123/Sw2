@@ -107,7 +107,10 @@ class V8PortRoutingRegressionTest {
         val bus = MessageBus()
         val portManager = PortManager(bus)
         val tabEngine = FakeTabEngineApi()
-        val permissionAdapter = ExtensionPermissionAdapter(context).apply { setRegistry(registry) }
+        val permissionAdapter = ExtensionPermissionAdapter(context).apply {
+            setRegistry(registry)
+            onExtensionRegistered(ext)
+        }
         val permissionManager = PermissionManager(context, permissionAdapter).apply { setRegistry(registry) }
         val tabsAdapter = ExtensionTabsAdapter(tabEngine, registry, permissionManager, bus, portManager)
 
@@ -423,6 +426,8 @@ class V8PortRoutingRegressionTest {
             name = "AdBlock Test",
             version = "6.0.0",
             manifestVersion = 3,
+            permissions = listOf("tabs", "storage"),
+            hostPermissions = listOf("<all_urls>"),
             isEnabled = true,
             isServiceWorker = true,
             backgroundSpec = BackgroundSpec(serviceWorker = "abp-background.js")
@@ -467,7 +472,10 @@ class V8PortRoutingRegressionTest {
             backendSelector = backendSelector,
             lifecyclePolicy = coordinator
         )
-        val permissionAdapter = ExtensionPermissionAdapter(context).apply { setRegistry(registry) }
+        val permissionAdapter = ExtensionPermissionAdapter(context).apply {
+            setRegistry(registry)
+            onExtensionRegistered(ext)
+        }
         val permissionManager = PermissionManager(context, permissionAdapter).apply { setRegistry(registry) }
         val router = ExtensionMessageRouter(
             registry = registry,
