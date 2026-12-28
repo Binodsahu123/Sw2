@@ -107,10 +107,7 @@ class V8PortRoutingRegressionTest {
         val bus = MessageBus()
         val portManager = PortManager(bus)
         val tabEngine = FakeTabEngineApi()
-        val permissionAdapter = ExtensionPermissionAdapter(context).apply {
-            setRegistry(registry)
-            onExtensionRegistered(ext)
-        }
+        val permissionAdapter = ExtensionPermissionAdapter(context).apply { setRegistry(registry) }
         val permissionManager = PermissionManager(context, permissionAdapter).apply { setRegistry(registry) }
         val tabsAdapter = ExtensionTabsAdapter(tabEngine, registry, permissionManager, bus, portManager)
 
