@@ -582,6 +582,7 @@ class ExtensionDnrRuleStore(private val context: Context? = null) {
         ruleStore.remove(cleanExtId)
         snapshots.remove(cleanExtId)
         removePersistedDynamicRules(cleanExtId)
+        val ctx = context
         if (ctx != null) {
             runCatching {
                 ctx.getSharedPreferences(ENABLED_RULESETS_PREFS, Context.MODE_PRIVATE)

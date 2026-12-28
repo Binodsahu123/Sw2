@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -430,7 +431,7 @@ class ExtensionJsBridgeRouter(
                     }
                     tabsAdapter.sendMessageToTab(sender, targetTabId, messageJson, callbackId)
                     kotlinx.coroutines.coroutineScope {
-                        val noRecvWatcher = kotlinx.coroutines.launch {
+                        val noRecvWatcher = launch {
                             while (!deferred.isCompleted) {
                                 if (noReceiverCount.get() > 0) {
                                     kotlinx.coroutines.delay(150L)
