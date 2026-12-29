@@ -398,33 +398,10 @@ class ExtensionJsBridgeRouter(
             }
             api == "tabs.sendMessage" -> {
                 val targetTabId = args.opt(0)
-                val rawMessage = args.opt(1) ?: JSONObject()
-                val baseMessage = if (rawMessage is JSONObject) {
-                    rawMessage
-                } else {
-                    JSONObject().put("__is_wrapped__", true).put("value", rawMessage)
-                }
-                val options = args.opt(2) as? JSONObject
-                val targetFrameId = options
-                    ?.takeIf { it.has("frameId") && !it.isNull("frameId") }
-                    ?.optInt("frameId", -1)
-                    ?.takeIf { it >= 0 }
-                val targetDocumentId = options
-                    ?.optString("documentId", "")
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-                if (targetFrameId != null && targetDocumentId != null) {
-                    throw IllegalArgumentException("Cannot specify both frameId and documentId.")
-                }
-                val messageJson = if (targetFrameId != null || targetDocumentId != null) {
-                    JSONObject().apply {
-                        put("__payload__", baseMessage)
-                        if (targetFrameId != null) put("__targetFrameId__", targetFrameId)
-                        if (targetDocumentId != null) put("__targetDocumentId__", targetDocumentId)
-                    }
-                } else {
-                    baseMessage
-                }
+                val messageJson = buildTabMessagePayload(
+                    rawMessage = args.opt(1),
+                    options = args.opt(2) as? JSONObject
+                )
                 val callbackId = "tab_msg_${java.util.UUID.randomUUID()}"
                 val deferred = kotlinx.coroutines.CompletableDeferred<Any?>()
                 val noReceiverCount = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1647,6 +1624,37 @@ class ExtensionJsBridgeRouter(
             "delete" -> JSONObject().put("deleted", cacheStore.deleteEntry(extId, cacheName, url))
             "entryKeys" -> cacheStore.listKeys(extId, cacheName, url.takeIf { it.isNotEmpty() })
             else -> throw IllegalArgumentException("Unsupported caches operation: $op")
+        }
+    }
+
+    companion object {
+        internal fun buildTabMessagePayload(rawMessage: Any?, options: JSONObject?): JSONObject {
+            val messageVal = rawMessage ?: JSONObject()
+            val baseMessage = if (messageVal is JSONObject) {
+                messageVal
+            } else {
+                JSONObject().put("__is_wrapped__", true).put("value", messageVal)
+            }
+            val targetFrameId = options
+                ?.takeIf { it.has("frameId") && !it.isNull("frameId") }
+                ?.optInt("frameId", -1)
+                ?.takeIf { it >= 0 }
+            val targetDocumentId = options
+                ?.optString("documentId", "")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (targetFrameId != null && targetDocumentId != null) {
+                throw IllegalArgumentException("Cannot specify both frameId and documentId.")
+            }
+            return if (targetFrameId != null || targetDocumentId != null) {
+                JSONObject().apply {
+                    put("__payload__", baseMessage)
+                    if (targetFrameId != null) put("__targetFrameId__", targetFrameId)
+                    if (targetDocumentId != null) put("__targetDocumentId__", targetDocumentId)
+                }
+            } else {
+                baseMessage
+            }
         }
     }
 }
