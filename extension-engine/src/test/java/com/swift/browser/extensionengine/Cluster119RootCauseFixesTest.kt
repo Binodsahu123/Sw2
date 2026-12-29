@@ -141,7 +141,15 @@ class Cluster119RootCauseFixesTest {
         val portManager = PortManager(messageBus)
         val permissionAdapter = ExtensionPermissionAdapter(context).apply { setRegistry(registry) }
         val permissionManager = PermissionManager(context, permissionAdapter)
-        val wakeController = ServiceWorkerWakeController(swRegistry)
+        val engine = (ExtensionEngineApi.getInstance(context).extensionManager.engine as ExtensionEngineImpl)
+        val wakeController = ServiceWorkerWakeController(
+            serviceWorkerRegistry = swRegistry,
+            executionBackend = engine.v8Backend,
+            extensionRegistry = registry,
+            bootstrapScriptProvider = { "" },
+            permissionAdapter = permissionAdapter,
+            lifecyclePolicy = Mv3ServiceWorkerLifecycleCoordinator(swRegistry)
+        )
         val messageRouter = ExtensionMessageRouter(
             registry = registry,
             permissionManager = permissionManager,
@@ -150,8 +158,6 @@ class Cluster119RootCauseFixesTest {
             swRegistry = swRegistry,
             swWakeController = wakeController
         )
-
-        val engine = (ExtensionEngineApi.getInstance(context).extensionManager.engine as ExtensionEngineImpl)
         val deadView = object : WebView(context) {
             override fun getUrl(): String = "chrome-extension://$extId/sidepanel.html"
             override fun post(action: Runnable?): Boolean = false
