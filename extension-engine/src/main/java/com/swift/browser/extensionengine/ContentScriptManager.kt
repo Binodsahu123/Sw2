@@ -1359,7 +1359,13 @@ class ContentScriptManager(
                         } else {
                             sourceOrigin
                         }
-                        runtimeBridge.postWebMessage(payload, callbackId, replyProxy, resolvedSourceUrl)
+                        runtimeBridge.postWebMessage(
+                            payloadJsonStr = payload,
+                            callbackId = callbackId,
+                            replyProxy = replyProxy,
+                            resolvedSourceUrl = resolvedSourceUrl,
+                            isMainFrame = isMainFrame
+                        )
                     } catch (e: Throwable) {
                         android.util.Log.w("ContentScriptManager", "Invalid content-script bridge payload", e)
                     }

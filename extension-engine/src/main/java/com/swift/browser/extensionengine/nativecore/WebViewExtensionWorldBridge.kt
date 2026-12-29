@@ -208,9 +208,43 @@ object WebViewExtensionWorldBridge {
     }
 
     fun execute(webView: WebView, tabId: String, extensionId: String, target: ScriptExecutionTarget, code: String, isFunction: Boolean, args: JSONArray, callback: (JSONArray?, String?) -> Unit) {
+        executeInIsolatedWorld(webView, tabId, extensionId, target, code, isFunction, args, prepareIfMissing = true, callback = callback)
+    }
+
+    /**
+     * Dispatches into an already-prepared isolated extension world without installing new WebView
+     * listeners if the extension has no active script state on this WebView.
+     */
+    fun executeIfReady(webView: WebView, tabId: String, extensionId: String, target: ScriptExecutionTarget, code: String, isFunction: Boolean, args: JSONArray, callback: (JSONArray?, String?) -> Unit) {
+        executeInIsolatedWorld(webView, tabId, extensionId, target, code, isFunction, args, prepareIfMissing = false, callback = callback)
+    }
+
+    private fun executeInIsolatedWorld(
+        webView: WebView,
+        tabId: String,
+        extensionId: String,
+        target: ScriptExecutionTarget,
+        code: String,
+        isFunction: Boolean,
+        args: JSONArray,
+        prepareIfMissing: Boolean,
+        callback: (JSONArray?, String?) -> Unit
+    ) {
         if(target.world==ContentScriptWorld.MAIN){ WebViewCanonicalFrameBridge.executeMain(webView,target,code,isFunction,args,callback); return }
-        prepareExtensionWorld(webView,tabId,extensionId)
-        val state=synchronized(lock){views[webView]?.extensions?.get(extensionId)}?:run{callback(null,"SCRIPTING_ISOLATED_WORLD_UNAVAILABLE");return}
+        if (prepareIfMissing) {
+            prepareExtensionWorld(webView, tabId, extensionId)
+        } else if (!supportsRealWorldTransport()) {
+            callback(null, "SCRIPTING_ISOLATED_WORLD_UNAVAILABLE")
+            return
+        }
+        val state = synchronized(lock) {
+            val extMap = views[webView]?.extensions
+            extMap?.get(extensionId) ?: extMap?.entries?.firstOrNull { it.key.equals(extensionId, ignoreCase = true) }?.value
+        } ?: run { callback(null, "SCRIPTING_ISOLATED_WORLD_UNAVAILABLE"); return }
+        if (!prepareIfMissing && state.transports.isEmpty()) {
+            callback(null, "SCRIPTING_FRAME_NOT_READY")
+            return
+        }
         val machine=stateMachine(webView)?:run{callback(null,"SCRIPTING_FRAME_REGISTRY_UNAVAILABLE");return}
         val resolution=machine.resolveTargets(tabId,target.frameIds,target.documentIds,target.allFrames)
         if(resolution.status!="SUCCESS"){callback(null,resolution.status);return}

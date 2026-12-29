@@ -5,10 +5,13 @@ import android.os.Looper
 import android.webkit.WebView
 import androidx.test.core.app.ApplicationProvider
 import com.swift.browser.extensionv8.V8WorkerBootstrap
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -318,5 +321,145 @@ class Cluster119RootCauseFixesTest {
         assertFalse(adapter.hasHostPermission(extId, tabUrl, isPrivate = false, tabId = "tab-1"))
         assertTrue(adapter.grantActiveTabAccess(extId, "tab-1", tabUrl))
         assertTrue(adapter.hasHostPermission(extId, tabUrl, isPrivate = false, tabId = "tab-1"))
+    }
+
+    @Test
+    fun expectedMissingReceiverClassifierMatchesOnlyNoReceiverMessagingProbes() {
+        val noReceiver = ExtensionErrorCatalog.NO_RECEIVING_END_ERROR
+        assertTrue(ExtensionErrorCatalog.isExpectedMissingReceiverProbe("tabs.sendMessage", noReceiver))
+        assertTrue(ExtensionErrorCatalog.isExpectedMissingReceiverProbe("runtime.sendMessage", noReceiver))
+        assertTrue(ExtensionErrorCatalog.isExpectedMissingReceiverProbe("tabs.connect", noReceiver))
+        assertTrue(ExtensionErrorCatalog.isExpectedMissingReceiverProbe("runtime.connect", noReceiver))
+
+        assertFalse(ExtensionErrorCatalog.isExpectedMissingReceiverProbe("tabs.sendMessage", "tabs.sendMessage timed out: no receiver"))
+        assertFalse(ExtensionErrorCatalog.isExpectedMissingReceiverProbe("tabs.sendMessage", "PERMISSION_DENIED"))
+        assertFalse(ExtensionErrorCatalog.isExpectedMissingReceiverProbe("runtime.fetch", noReceiver))
+        assertFalse(ExtensionErrorCatalog.isExpectedMissingReceiverProbe("scripting.executeScript", noReceiver))
+        assertFalse(ExtensionErrorCatalog.isExpectedMissingReceiverProbe("tabs.sendMessage", ""))
+    }
+
+    @Test
+    fun serviceWorkerBackendDowngradesExpectedNoReceiverProbeWithoutMaskingTimeouts() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val backend = V8ServiceWorkerBackend(context, useIsolatedWorkerProcess = false)
+        ExtensionDebuggerEngine.instance.clearLogs()
+        try {
+            backend.recordApiDiagnostic(
+                extensionId = "majdfhpaihoncoakbjgbdhglocklcgno",
+                apiName = "tabs.sendMessage",
+                requestId = "v8_req_probe_1",
+                generationId = 2,
+                success = false,
+                errorMessage = ExtensionErrorCatalog.NO_RECEIVING_END_ERROR,
+                latencyMs = 4L
+            )
+            backend.recordApiDiagnostic(
+                extensionId = "majdfhpaihoncoakbjgbdhglocklcgno",
+                apiName = "tabs.sendMessage",
+                requestId = "v8_req_timeout_2",
+                generationId = 2,
+                success = false,
+                errorMessage = "tabs.sendMessage timed out: no receiver response for tab 1",
+                latencyMs = 10_000L
+            )
+
+            val events = ExtensionDebuggerEngine.instance.events.value
+            val probeEvent = events.firstOrNull { it.requestId == "v8_req_probe_1" }
+            assertNotNull(probeEvent)
+            assertEquals("INFO", probeEvent!!.level)
+            assertTrue(probeEvent.success)
+            assertNull(probeEvent.errorMessage)
+            assertTrue(probeEvent.details.contains("status=NO_RECEIVER"))
+
+            val timeoutEvent = events.firstOrNull { it.requestId == "v8_req_timeout_2" }
+            assertNotNull(timeoutEvent)
+            assertEquals("ERROR", timeoutEvent!!.level)
+            assertFalse(timeoutEvent.success)
+            assertNotNull(timeoutEvent.errorMessage)
+            assertTrue(timeoutEvent.errorMessage!!.contains("timed out"))
+        } finally {
+            ExtensionDebuggerEngine.instance.clearLogs()
+        }
+    }
+
+    @Test
+    fun tabSendMessageRouterForwardsFrameOptionsAndRejectsConflictingTargets() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = ExtensionEngineImpl(context, initialDelegate = null)
+        val bridge = engine.createBridge(webView = null, registerOnMessageBus = false)
+        val extId = "majdfhpaihoncoakbjgbdhglocklcgno"
+        engine.registry.register(
+            ParsedExtension(
+                id = extId,
+                name = "VeePN Test",
+                version = "1.0.0",
+                description = "Test",
+                manifestVersion = 3,
+                permissions = listOf("tabs"),
+                hostPermissions = listOf("<all_urls>"),
+                backgroundScripts = listOf("bg.js"),
+                isServiceWorker = true,
+                contentScripts = emptyList()
+            ),
+            ExtensionState.INSTALLED_ENABLED
+        )
+        val tab = engine.coreServices.tabs.createTab("https://example.org", "Example", false)
+        val intTabId = TabIdMapper.getIntId(tab.id)
+        val swSender = ExtensionSender(
+            extensionId = extId,
+            url = "chrome-extension://$extId/bg.js",
+            origin = "chrome-extension://$extId",
+            contextType = ExtensionContextType.SERVICE_WORKER
+        )
+
+        val deliveredPayload = AtomicReference<JSONObject?>(null)
+        val targetListener = object : MessageListener {
+            override fun canReceiveTabMessage(targetTabId: String): Boolean = targetTabId == tab.id
+            override fun canReceiveRuntimeMessage(targetExtensionId: String, sender: ExtensionSender): Boolean = false
+            override fun onMessageReceived(extensionId: String, senderTabId: String?, message: JSONObject, callbackId: String?, targetTabId: String?) = Unit
+            override fun onStructuredMessageReceived(sender: ExtensionSender, message: JSONObject, callbackId: String?, targetTabId: String?) {
+                deliveredPayload.set(message)
+                if (!callbackId.isNullOrBlank()) {
+                    engine.messageBus.broadcastResponse(extId, callbackId, JSONObject().put("pong", true))
+                }
+            }
+            override fun onResponseReceived(extensionId: String, callbackId: String, response: Any) = Unit
+        }
+        engine.messageBus.registerListener(targetListener)
+        try {
+            val response = runBlocking {
+                val args = JSONArray()
+                    .put(intTabId)
+                    .put("ping-frame")
+                    .put(JSONObject().put("frameId", 2))
+                bridge.jsRouter.handleCall(swSender, "tabs.sendMessage", args, false, null, null)
+            } as? JSONObject
+            assertNotNull(response)
+            assertTrue(response!!.optBoolean("pong", false))
+            val msg = deliveredPayload.get()
+            assertNotNull(msg)
+            assertEquals(2, msg!!.optInt("__targetFrameId__", -1))
+            val inner = msg.optJSONObject("__payload__")
+            assertNotNull(inner)
+            assertTrue(inner!!.optBoolean("__is_wrapped__", false))
+            assertEquals("ping-frame", inner.optString("value"))
+
+            var conflictRejected = false
+            try {
+                runBlocking {
+                    val badArgs = JSONArray()
+                        .put(intTabId)
+                        .put(JSONObject().put("ping", true))
+                        .put(JSONObject().put("frameId", 1).put("documentId", "doc-1"))
+                    bridge.jsRouter.handleCall(swSender, "tabs.sendMessage", badArgs, false, null, null)
+                }
+            } catch (_: IllegalArgumentException) {
+                conflictRejected = true
+            }
+            assertTrue("Conflicting frameId + documentId must throw IllegalArgumentException", conflictRejected)
+        } finally {
+            engine.messageBus.unregisterListener(targetListener)
+            bridge.dispose()
+        }
     }
 }

@@ -604,7 +604,7 @@ class V8ServiceWorkerBackend(
         )
     }
 
-    private fun recordApiDiagnostic(
+    internal fun recordApiDiagnostic(
         extensionId: String,
         apiName: String,
         requestId: String,
@@ -618,11 +618,14 @@ class V8ServiceWorkerBackend(
         throwable: Throwable? = null
     ) {
         val error = errorMessage?.takeIf { it.isNotBlank() }
+        val normalizedApiName = apiName.ifBlank { "unknown" }
+        val isExpectedNoReceiver = !success &&
+            ExtensionErrorCatalog.isExpectedMissingReceiverProbe(normalizedApiName, error)
         val extName = extensionRegistry?.getExtension(extensionId)?.name ?: extensionId
-        val enriched = if (!success || error != null) {
+        val enriched = if ((!success || error != null) && !isExpectedNoReceiver) {
             ExtensionErrorCatalog.enrich(
                 message = error.orEmpty(),
-                apiName = apiName,
+                apiName = normalizedApiName,
                 explicitStage = explicitStage,
                 fallbackSourceFile = fallbackSourceFile ?: "V8ServiceWorkerBackend.kt",
                 fallbackLineNumber = fallbackLineNumber,
@@ -636,30 +639,36 @@ class V8ServiceWorkerBackend(
             ExtensionDiagnosticEvent(
                 extensionId = extensionId,
                 extensionName = extName,
-                category = if (error?.contains("PERMISSION", ignoreCase = true) == true ||
-                    error?.contains("NOT_ALLOWED", ignoreCase = true) == true) "PERMISSION" else "API",
-                apiOrEventName = apiName.ifBlank { "unknown" },
+                category = if (!isExpectedNoReceiver &&
+                    (error?.contains("PERMISSION", ignoreCase = true) == true ||
+                        error?.contains("NOT_ALLOWED", ignoreCase = true) == true)
+                ) "PERMISSION" else "API",
+                apiOrEventName = normalizedApiName,
                 context = "SERVICE_WORKER",
-                level = if (success) "INFO" else "ERROR",
+                level = if (success || isExpectedNoReceiver) "INFO" else "ERROR",
                 latencyMs = latencyMs.coerceAtLeast(0L),
-                success = success,
+                success = success || isExpectedNoReceiver,
                 details = buildString {
                     append("requestId=").append(requestId)
                     append(" generation=").append(generationId)
-                    if (enriched != null) append(" stage=").append(enriched.stage)
-                    if (sourceFile != null && lineNumber != null) {
-                        append(" source=").append(sourceFile).append(':').append(lineNumber)
-                        if (columnNumber != null) append(':').append(columnNumber)
+                    if (isExpectedNoReceiver) {
+                        append(" stage=HOST_API_DISPATCH status=NO_RECEIVER")
+                    } else {
+                        if (enriched != null) append(" stage=").append(enriched.stage)
+                        if (sourceFile != null && lineNumber != null) {
+                            append(" source=").append(sourceFile).append(':').append(lineNumber)
+                            if (columnNumber != null) append(':').append(columnNumber)
+                        }
+                        if (error != null) append(" error=").append(error)
                     }
-                    if (error != null) append(" error=").append(error)
                 },
-                errorMessage = error,
+                errorMessage = if (isExpectedNoReceiver) null else error,
                 sourceFile = sourceFile,
                 lineNumber = lineNumber,
                 columnNumber = columnNumber,
                 requestId = requestId,
-                stage = enriched?.stage,
-                suggestedFix = enriched?.suggestedFix
+                stage = if (isExpectedNoReceiver) "HOST_API_DISPATCH" else enriched?.stage,
+                suggestedFix = if (isExpectedNoReceiver) null else enriched?.suggestedFix
             )
         )
     }

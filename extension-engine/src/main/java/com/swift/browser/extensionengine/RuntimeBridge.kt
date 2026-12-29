@@ -18,6 +18,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import androidx.webkit.JavaScriptReplyProxy
+import com.swift.browser.extensionengine.nativecore.WebViewExtensionWorldBridge
 import java.util.concurrent.ConcurrentHashMap
 import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
@@ -184,6 +185,8 @@ class RuntimeBridge(
     private var cachedOwnExtensionId: String? = forcedOwnExtensionId?.trim()?.takeIf { it.isNotBlank() }
     /** Optional per-extension isolated-world reply proxies for dispatching events/messages into isolated worlds. */
     private val extensionWorldProxies = ConcurrentHashMap<String, JavaScriptReplyProxy>()
+    /** Main-frame proxies are tracked separately so ephemeral iframes never clobber the top-frame proxy. */
+    private val extensionMainWorldProxies = ConcurrentHashMap<String, JavaScriptReplyProxy>()
     private val openedPortChannels = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var registeredContextKey: String? = null
     @Volatile private var registeredContextExtensionId: String? = null
@@ -260,14 +263,30 @@ class RuntimeBridge(
         }
     }
 
-    fun registerWorldReplyProxy(extensionId: String, proxy: JavaScriptReplyProxy) {
+    fun registerWorldReplyProxy(
+        extensionId: String,
+        proxy: JavaScriptReplyProxy,
+        isMainFrame: Boolean = true
+    ) {
         val cleanId = extensionId.lowercase().trim()
         if (cleanId.isNotBlank()) {
-            extensionWorldProxies[cleanId] = proxy
+            if (isMainFrame) {
+                extensionMainWorldProxies[cleanId] = proxy
+                extensionWorldProxies[cleanId] = proxy
+            } else {
+                extensionWorldProxies.putIfAbsent(cleanId, proxy)
+            }
         }
     }
 
+    internal fun selectWorldReplyProxy(extensionId: String): JavaScriptReplyProxy? {
+        val cleanId = extensionId.lowercase().trim()
+        if (cleanId.isBlank()) return null
+        return extensionMainWorldProxies[cleanId] ?: extensionWorldProxies[cleanId]
+    }
+
     fun clearWorldReplyProxies() {
+        extensionMainWorldProxies.clear()
         extensionWorldProxies.clear()
     }
 
@@ -335,7 +354,7 @@ class RuntimeBridge(
         registeredContextExtensionId = null
         messageBus.unregisterListener(this)
         messageBus.unregisterPortListener(this)
-        extensionWorldProxies.clear()
+        clearWorldReplyProxies()
     }
 
     private fun safeWebViewUrl(): String? {
@@ -616,9 +635,10 @@ class RuntimeBridge(
         payloadJsonStr: String,
         callbackId: String = "",
         replyProxy: JavaScriptReplyProxy? = null,
-        resolvedSourceUrl: String? = null
+        resolvedSourceUrl: String? = null,
+        isMainFrame: Boolean = true
     ) {
-        postMessageInternal(payloadJsonStr, callbackId, replyProxy, resolvedSourceUrl)
+        postMessageInternal(payloadJsonStr, callbackId, replyProxy, resolvedSourceUrl, isMainFrame)
     }
 
     @JavascriptInterface
@@ -639,7 +659,8 @@ class RuntimeBridge(
         payloadJsonStr: String,
         callbackId: String,
         replyProxy: JavaScriptReplyProxy? = null,
-        resolvedSourceUrl: String? = null
+        resolvedSourceUrl: String? = null,
+        isMainFrame: Boolean = true
     ) {
         val root = try {
             JSONObject(payloadJsonStr)
@@ -710,7 +731,7 @@ class RuntimeBridge(
                     return@launch
                 }
                 if (replyProxy != null && extensionId.isNotBlank()) {
-                    registerWorldReplyProxy(extensionId, replyProxy)
+                    registerWorldReplyProxy(extensionId, replyProxy, isMainFrame)
                 }
                 handleApiCall(api, extensionId, args, callbackId, runtimeGenerationId, resolvedUrl)
                 
@@ -1237,6 +1258,11 @@ class RuntimeBridge(
             }
             try {
                 val isWrapped = realPayload.optBoolean("__is_wrapped__", false)
+                val messageValue: Any = if (isWrapped) {
+                    realPayload.opt("value") ?: JSONObject.NULL
+                } else {
+                    realPayload
+                }
                 val msgStr = if (isWrapped) {
                     val wrappedVal = realPayload.opt("value")
                     if (wrappedVal is String) {
@@ -1248,45 +1274,29 @@ class RuntimeBridge(
                     realPayload.toString()
                 }
                 val senderJsonObj = sender.toJSONObject()
-                val worldProxy = extensionWorldProxies[resolvedTargetExtId]
-                if (worldProxy != null && ownExtId == null) {
-                    val envelope = JSONObject().apply {
-                        put("type", "ext-on-message")
-                        put("extensionId", resolvedTargetExtId)
-                        put("messageJson", msgStr)
-                        put("sender", senderJsonObj)
-                        if (callbackId != null) put("callbackId", callbackId)
-                    }
-                    runCatching { worldProxy.postMessage(envelope.toString()) }
-                        .onSuccess { return@post }
-                }
-                val senderJson = senderJsonObj.toString()
-                val cbParam = callbackId?.let { JSONObject.quote(it) } ?: "null"
-                val targetExtToPass = JSONObject.quote(resolvedTargetExtId)
 
-                val evalCompleted = java.util.concurrent.atomic.AtomicBoolean(false)
-                val evalWatchdog = if (callbackId != null) {
-                    Runnable {
-                        if (evalCompleted.compareAndSet(false, true)) {
-                            notifyNoReceiver(resolvedTargetExtId, callbackId)
-                        }
-                    }
-                } else null
-                if (evalWatchdog != null) {
-                    mainHandler.postDelayed(evalWatchdog, 1_500L)
+                if (ownExtId == null && tab != null) {
+                    dispatchTabContentMessage(
+                        view = view,
+                        tabId = tab,
+                        targetExtId = resolvedTargetExtId,
+                        messageValue = messageValue,
+                        msgStr = msgStr,
+                        senderJsonObj = senderJsonObj,
+                        callbackId = callbackId,
+                        targetFrameId = explicitTargetFrameId,
+                        targetDocumentId = explicitTargetDocumentId
+                    )
+                    return@post
                 }
 
-                view.evaluateJavascript(
-                    "(function(){ if(typeof window._extOnMessage !== 'function'){ return 'NO_HANDLER'; } return window._extOnMessage($targetExtToPass, $msgStr, $senderJson, $cbParam); })()"
-                ) { evalRes ->
-                    if (evalWatchdog != null) mainHandler.removeCallbacks(evalWatchdog)
-                    if (!evalCompleted.compareAndSet(false, true) && callbackId != null) {
-                        return@evaluateJavascript
-                    }
-                    if (callbackId != null && (evalRes == null || evalRes == "\"NO_HANDLER\"" || evalRes == "\"NO_LISTENER\"" || evalRes == "null")) {
-                        notifyNoReceiver(resolvedTargetExtId, callbackId)
-                    }
-                }
+                dispatchMainWorldOnMessage(
+                    view = view,
+                    targetExtId = resolvedTargetExtId,
+                    msgStr = msgStr,
+                    senderJsonObj = senderJsonObj,
+                    callbackId = callbackId
+                )
             } catch (e: Exception) {
                 e.printStackTrace()
                 notifyNoReceiver(resolvedTargetExtId, callbackId)
@@ -1294,6 +1304,132 @@ class RuntimeBridge(
         }
         if (!posted && callbackId != null) {
             notifyNoReceiver(resolvedTargetExtId, callbackId)
+        }
+    }
+
+    private fun dispatchTabContentMessage(
+        view: WebView,
+        tabId: String,
+        targetExtId: String,
+        messageValue: Any,
+        msgStr: String,
+        senderJsonObj: JSONObject,
+        callbackId: String?,
+        targetFrameId: Int?,
+        targetDocumentId: String?
+    ) {
+        fun dispatchLegacyProxyOrMainWorld() {
+            val worldProxy = if (targetFrameId == null && targetDocumentId == null) {
+                selectWorldReplyProxy(targetExtId)
+            } else null
+            if (worldProxy != null) {
+                val envelope = JSONObject().apply {
+                    put("type", "ext-on-message")
+                    put("extensionId", targetExtId)
+                    put("messageJson", msgStr)
+                    put("sender", senderJsonObj)
+                    if (callbackId != null) put("callbackId", callbackId)
+                }
+                if (runCatching { worldProxy.postMessage(envelope.toString()) }.isSuccess) {
+                    return
+                }
+            }
+            dispatchMainWorldOnMessage(view, targetExtId, msgStr, senderJsonObj, callbackId)
+        }
+
+        val target = ScriptExecutionTarget(
+            tabId = tabId,
+            allFrames = targetFrameId == null && targetDocumentId == null,
+            frameIds = if (targetFrameId != null) listOf(targetFrameId) else emptyList(),
+            documentIds = targetDocumentId?.let { listOf(it) },
+            world = ContentScriptWorld.ISOLATED,
+            extensionId = targetExtId
+        )
+        val dispatchFn = """
+            function(extIdArg, msgArg, senderArg, cbIdArg) {
+                if (typeof window._extOnMessage !== 'function') return 'NO_HANDLER';
+                return window._extOnMessage(extIdArg, msgArg, senderArg, cbIdArg);
+            }
+        """.trimIndent()
+        val execArgs = JSONArray().apply {
+            put(targetExtId)
+            put(messageValue)
+            put(senderJsonObj)
+            put(callbackId ?: JSONObject.NULL)
+        }
+        WebViewExtensionWorldBridge.executeIfReady(
+            webView = view,
+            tabId = tabId,
+            extensionId = targetExtId,
+            target = target,
+            code = dispatchFn,
+            isFunction = true,
+            args = execArgs
+        ) { results, err ->
+            if (isDisposed) {
+                notifyNoReceiver(targetExtId, callbackId)
+                return@executeIfReady
+            }
+            if (err == null && results != null) {
+                var anyHandled = false
+                for (i in 0 until results.length()) {
+                    val frameResult = results.optJSONObject(i)?.optString("result", "")
+                    if (frameResult == "HANDLED" || frameResult == "ASYNC") {
+                        anyHandled = true
+                        break
+                    }
+                }
+                if (anyHandled) return@executeIfReady
+                // No ready isolated-world frame had an active listener; probe MAIN world before noReceiver.
+                dispatchMainWorldOnMessage(view, targetExtId, msgStr, senderJsonObj, callbackId)
+                return@executeIfReady
+            }
+            dispatchLegacyProxyOrMainWorld()
+        }
+    }
+
+    private fun dispatchMainWorldOnMessage(
+        view: WebView,
+        targetExtId: String,
+        msgStr: String,
+        senderJsonObj: JSONObject,
+        callbackId: String?
+    ) {
+        if (isDisposed) {
+            notifyNoReceiver(targetExtId, callbackId)
+            return
+        }
+        try {
+            val senderJson = senderJsonObj.toString()
+            val cbParam = callbackId?.let { JSONObject.quote(it) } ?: "null"
+            val targetExtToPass = JSONObject.quote(targetExtId)
+
+            val evalCompleted = java.util.concurrent.atomic.AtomicBoolean(false)
+            val evalWatchdog = if (callbackId != null) {
+                Runnable {
+                    if (evalCompleted.compareAndSet(false, true)) {
+                        notifyNoReceiver(targetExtId, callbackId)
+                    }
+                }
+            } else null
+            if (evalWatchdog != null) {
+                mainHandler.postDelayed(evalWatchdog, 1_500L)
+            }
+
+            view.evaluateJavascript(
+                "(function(){ if(typeof window._extOnMessage !== 'function'){ return 'NO_HANDLER'; } return window._extOnMessage($targetExtToPass, $msgStr, $senderJson, $cbParam); })()"
+            ) { evalRes ->
+                if (evalWatchdog != null) mainHandler.removeCallbacks(evalWatchdog)
+                if (!evalCompleted.compareAndSet(false, true) && callbackId != null) {
+                    return@evaluateJavascript
+                }
+                if (callbackId != null && (evalRes == null || evalRes == "\"NO_HANDLER\"" || evalRes == "\"NO_LISTENER\"" || evalRes == "null")) {
+                    notifyNoReceiver(targetExtId, callbackId)
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            notifyNoReceiver(targetExtId, callbackId)
         }
     }
 
@@ -1356,7 +1492,7 @@ class RuntimeBridge(
                     put("id", senderId)
                     put("extensionId", senderId)
                 }
-                val worldProxy = extensionWorldProxies[cleanTargetExtId]
+                val worldProxy = selectWorldReplyProxy(cleanTargetExtId)
                 if (worldProxy != null && own == null) {
                     val envelope = JSONObject().apply {
                         put("type", "ext-port-connect")
@@ -1412,7 +1548,7 @@ class RuntimeBridge(
                 } else {
                     message.toString()
                 }
-                val worldProxy = cleanTargetExtId?.let { extensionWorldProxies[it] }
+                val worldProxy = cleanTargetExtId?.let { selectWorldReplyProxy(it) }
                 if (worldProxy != null && ownExtensionId == null) {
                     val envelope = JSONObject().apply {
                         put("type", "ext-port-message")
@@ -1453,7 +1589,7 @@ class RuntimeBridge(
         val cleanTargetExtId = targetExtensionId?.lowercase()?.trim()
         view.post {
             try {
-                val worldProxy = cleanTargetExtId?.let { extensionWorldProxies[it] }
+                val worldProxy = cleanTargetExtId?.let { selectWorldReplyProxy(it) }
                 if (worldProxy != null && ownExtensionId == null) {
                     val envelope = JSONObject().apply {
                         put("type", "ext-port-disconnect")
@@ -1719,7 +1855,10 @@ class RuntimeBridge(
         // Ignore duplicate/late failures after timeout or document teardown.
         val pending = pendingBridgeRequests.remove(callbackId) ?: return
         pending.timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        val isExpectedNoReceiver =
+            ExtensionErrorCatalog.isExpectedMissingReceiverProbe(pending.apiName, errorMsg)
         val apiCategory = when {
+            isExpectedNoReceiver -> "API"
             pending.apiName.startsWith("permissions.") || errorMsg.contains("PERMISSION", ignoreCase = true) ||
                 errorMsg.contains("SecurityError", ignoreCase = true) -> "PERMISSION"
             pending.apiName.startsWith("storage.") || pending.apiName.startsWith("cookies.") -> "STORAGE"
@@ -1728,15 +1867,17 @@ class RuntimeBridge(
             else -> "API"
         }
         val fullDiagnosticText = listOfNotNull(errorMsg, stackDetails).joinToString("\n")
-        val enriched = ExtensionErrorCatalog.enrich(
-            message = fullDiagnosticText,
-            apiName = pending.apiName,
-            fallbackSourceFile = "RuntimeBridge.kt",
-            fallbackLineNumber = 1493
-        )
-        val sourceFile = enriched.sourceFile
-        val lineNumber = enriched.lineNumber
-        val columnNumber = enriched.columnNumber
+        val enriched = if (!isExpectedNoReceiver) {
+            ExtensionErrorCatalog.enrich(
+                message = fullDiagnosticText,
+                apiName = pending.apiName,
+                fallbackSourceFile = "RuntimeBridge.kt",
+                fallbackLineNumber = 1493
+            )
+        } else null
+        val sourceFile = enriched?.sourceFile
+        val lineNumber = enriched?.lineNumber
+        val columnNumber = enriched?.columnNumber
         ExtensionDebuggerEngine.instance.recordEvent(
             ExtensionDiagnosticEvent(
                 extensionId = pending.extensionId,
@@ -1747,26 +1888,30 @@ class RuntimeBridge(
                 documentId = pending.documentId,
                 apiOrEventName = pending.apiName,
                 category = apiCategory,
-                level = "ERROR",
+                level = if (isExpectedNoReceiver) "INFO" else "ERROR",
                 latencyMs = System.currentTimeMillis() - pending.createdAt,
-                success = false,
+                success = isExpectedNoReceiver,
                 details = buildString {
                     append("requestId=").append(callbackId)
-                    append(" stage=").append(enriched.stage)
-                    if (sourceFile != null && lineNumber != null) {
-                        append(" source=").append(sourceFile).append(':').append(lineNumber)
-                        if (columnNumber != null) append(':').append(columnNumber)
+                    if (isExpectedNoReceiver) {
+                        append(" stage=HOST_API_DISPATCH status=NO_RECEIVER")
+                    } else {
+                        append(" stage=").append(enriched?.stage)
+                        if (sourceFile != null && lineNumber != null) {
+                            append(" source=").append(sourceFile).append(':').append(lineNumber)
+                            if (columnNumber != null) append(':').append(columnNumber)
+                        }
+                        append(" error=").append(errorMsg)
+                        if (!stackDetails.isNullOrBlank()) append("\n").append(stackDetails)
                     }
-                    append(" error=").append(errorMsg)
-                    if (!stackDetails.isNullOrBlank()) append("\n").append(stackDetails)
                 },
-                errorMessage = errorMsg,
+                errorMessage = if (isExpectedNoReceiver) null else errorMsg,
                 sourceFile = sourceFile,
                 lineNumber = lineNumber,
                 columnNumber = columnNumber,
                 requestId = callbackId,
-                stage = enriched.stage,
-                suggestedFix = enriched.suggestedFix
+                stage = if (isExpectedNoReceiver) "HOST_API_DISPATCH" else enriched?.stage,
+                suggestedFix = if (isExpectedNoReceiver) null else enriched?.suggestedFix
             )
         )
         mainHandler.post {

@@ -399,7 +399,32 @@ class ExtensionJsBridgeRouter(
             api == "tabs.sendMessage" -> {
                 val targetTabId = args.opt(0)
                 val rawMessage = args.opt(1) ?: JSONObject()
-                val messageJson = if (rawMessage is JSONObject) rawMessage else JSONObject().put("value", rawMessage)
+                val baseMessage = if (rawMessage is JSONObject) {
+                    rawMessage
+                } else {
+                    JSONObject().put("__is_wrapped__", true).put("value", rawMessage)
+                }
+                val options = args.opt(2) as? JSONObject
+                val targetFrameId = options
+                    ?.takeIf { it.has("frameId") && !it.isNull("frameId") }
+                    ?.optInt("frameId", -1)
+                    ?.takeIf { it >= 0 }
+                val targetDocumentId = options
+                    ?.optString("documentId", "")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                if (targetFrameId != null && targetDocumentId != null) {
+                    throw IllegalArgumentException("Cannot specify both frameId and documentId.")
+                }
+                val messageJson = if (targetFrameId != null || targetDocumentId != null) {
+                    JSONObject().apply {
+                        put("__payload__", baseMessage)
+                        if (targetFrameId != null) put("__targetFrameId__", targetFrameId)
+                        if (targetDocumentId != null) put("__targetDocumentId__", targetDocumentId)
+                    }
+                } else {
+                    baseMessage
+                }
                 val callbackId = "tab_msg_${java.util.UUID.randomUUID()}"
                 val deferred = kotlinx.coroutines.CompletableDeferred<Any?>()
                 val noReceiverCount = java.util.concurrent.atomic.AtomicInteger(0)

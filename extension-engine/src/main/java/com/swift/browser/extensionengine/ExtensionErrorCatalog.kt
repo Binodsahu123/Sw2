@@ -8,6 +8,27 @@ package com.swift.browser.extensionengine
  */
 object ExtensionErrorCatalog {
 
+    internal const val NO_RECEIVING_END_ERROR =
+        "Could not establish connection. Receiving end does not exist."
+
+    private val MESSAGING_PROBE_APIS = setOf(
+        "tabs.sendMessage",
+        "runtime.sendMessage",
+        "tabs.connect",
+        "runtime.connect"
+    )
+
+    /**
+     * Chrome returns "Could not establish connection. Receiving end does not exist." as expected
+     * control flow when broadcasting/probing tabs or extension contexts without a listener.
+     * Uncaught rejections are still surfaced independently as EXCEPTION errors.
+     */
+    internal fun isExpectedMissingReceiverProbe(apiName: String, errorMessage: String?): Boolean {
+        val trimmed = errorMessage?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        return apiName.trim() in MESSAGING_PROBE_APIS && trimmed == NO_RECEIVING_END_ERROR
+    }
+
     data class EnrichedErrorDiagnostic(
         val sourceFile: String?,
         val lineNumber: Int?,
