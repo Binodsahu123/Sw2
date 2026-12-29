@@ -83,7 +83,7 @@ class V8RuntimeTest {
         val defaults = V8RuntimeConfig()
         assertEquals(60_000L, defaults.hostCallTimeoutMs)
         assertEquals(60_000L, defaults.eventKeepaliveTimeoutMs)
-        val optionalDnrOnlyScript = V8Worker.buildDefaultBootstrapScript(
+        val optionalDnrOnlyScript = V8WorkerBootstrap.buildDefaultBootstrapScript(
             "test_optional_dnr_ext",
             "{\"version\":\"1.0.0\",\"permissions\":[\"storage\"],\"optional_permissions\":[\"declarativeNetRequest\"]}",
             "{}",

@@ -45,8 +45,18 @@ class V8Worker(
     companion object {
         private const val TAG = "V8Worker"
 
-        fun buildDefaultBootstrapScript(extensionId: String, manifestJson: String = "{}"): String {
-            return V8WorkerBootstrap.buildDefaultBootstrapScript(extensionId, manifestJson)
+        fun buildDefaultBootstrapScript(
+            extensionId: String,
+            manifestJson: String = "{}",
+            messagesJson: String = "{}",
+            grantedPermissionsJson: String? = null
+        ): String {
+            return V8WorkerBootstrap.buildDefaultBootstrapScript(
+                extensionId,
+                manifestJson,
+                messagesJson,
+                grantedPermissionsJson
+            )
         }
     }
 
