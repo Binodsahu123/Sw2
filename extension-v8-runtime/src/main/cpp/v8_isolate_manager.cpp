@@ -36,6 +36,9 @@ void V8IsolateManager::DisposeWorkerInstance(const std::shared_ptr<WorkerInstanc
 
 #if ORION_HAS_V8
     // Signal termination cleanly without acquiring workerMutex or v8::Locker so any runaway JS loop unwinds promptly.
+    if (instance->context) {
+        instance->context->MarkStopping();
+    }
     {
         std::lock_guard<std::mutex> isoLock(instance->isolatePtrMutex);
         if (instance->isolate && !instance->disposed.load(std::memory_order_acquire)) {
@@ -190,29 +193,37 @@ bool V8IsolateManager::CreateWorker(const std::string& extensionId,
              details.is_heap_oom ? 1 : 0,
              details.detail ? details.detail : "<none>");
     });
+    instance->heapCallbackCtx = WorkerInstance::HeapCallbackContext{
+        instance->isolate,
+        &instance->heapLimitExceeded
+    };
     instance->isolate->AddNearHeapLimitCallback(
         [](void* data, size_t current_heap_limit, size_t initial_heap_limit) -> size_t {
-            auto* iso = static_cast<v8::Isolate*>(data);
-            constexpr size_t kGraceBytes = 32ULL * 1024ULL * 1024ULL;
+            auto* ctx = static_cast<WorkerInstance::HeapCallbackContext*>(data);
+            constexpr size_t kGraceBytes = 64ULL * 1024ULL * 1024ULL;
             if (current_heap_limit < initial_heap_limit + kGraceBytes) {
-                LOGW("[OrionV8] Isolate approaching heap limit (%zu bytes); granting +32 MiB temporary burst headroom",
+                LOGW("[OrionV8] Isolate approaching heap limit (%zu bytes); granting +64 MiB temporary burst headroom",
                      current_heap_limit);
                 return current_heap_limit + kGraceBytes;
             }
             LOGE("[OrionV8] Isolate exceeded heap limit even after burst headroom (%zu bytes); terminating runaway worker execution",
                  current_heap_limit);
-            if (iso) {
-                iso->TerminateExecution();
+            if (ctx && ctx->heapLimitExceeded) {
+                ctx->heapLimitExceeded->store(true, std::memory_order_release);
+            }
+            if (ctx && ctx->isolate) {
+                ctx->isolate->TerminateExecution();
             }
             // Grant temporary 16 MiB emergency headroom so V8 can unwind TerminateExecution safely.
             return current_heap_limit + (16ULL * 1024ULL * 1024ULL);
         },
-        instance->isolate
+        &instance->heapCallbackCtx
     );
     LOG_CRASH_BOUNDARY_I("[CRASH_BOUNDARY] Stage: V8 isolate creation | Status: SUCCESS | Extension: %s | Generation: %d",
                          extensionId.c_str(), generationId);
 
     instance->context = std::make_unique<V8ExtensionContext>(extensionId, generationId, isModule);
+    instance->context->SetHeapLimitFlag(&instance->heapLimitExceeded);
     if (!instance->context->Initialize(instance->isolate, scriptPath, bootstrapScript, moduleSourcesBlob, extensionRootPath)) {
         LOG_CRASH_BOUNDARY_E("[CRASH_BOUNDARY] Stage: native worker creation | Status: ERROR | Extension: %s | Generation: %d | Reason: V8ExtensionContext::Initialize failed",
                              extensionId.c_str(), generationId);

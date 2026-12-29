@@ -111,7 +111,8 @@ class RuntimeBridge(
     val serviceWorkerWakeController: ServiceWorkerWakeController? = null,
     val onReloadRequested: ((String) -> Unit)? = null,
     val proxyAdapter: ExtensionProxyAdapter? = null,
-    val fontSettingsAdapter: ExtensionFontSettingsAdapter? = null
+    val fontSettingsAdapter: ExtensionFontSettingsAdapter? = null,
+    val registerOnMessageBus: Boolean = true
 ) : MessageListener, PortConnectionListener {
 
     companion object {
@@ -165,6 +166,7 @@ class RuntimeBridge(
     private val openedPortChannels = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var registeredContextKey: String? = null
     @Volatile private var registeredContextExtensionId: String? = null
+    @Volatile private var isDisposed: Boolean = false
 
     private fun runtimeContextTypeLabel(sender: ExtensionSender): String? {
         return when (sender.contextType) {
@@ -285,6 +287,7 @@ class RuntimeBridge(
     }
 
     fun dispose() {
+        isDisposed = true
         val remainingChannels = openedPortChannels.toList()
         openedPortChannels.clear()
         val pm = portManager
@@ -409,8 +412,10 @@ class RuntimeBridge(
         permissionsAdapter.setRegistry(registry)
         permissionsAdapter.setEventManager(eventManager)
         alarmsAdapter.serviceWorkerEventDispatcher = serviceWorkerEventDispatcher
-        messageBus.registerListener(this)
-        messageBus.registerPortListener(this)
+        if (registerOnMessageBus) {
+            messageBus.registerListener(this)
+            messageBus.registerPortListener(this)
+        }
         scriptingAdapter.setFrameTargetRegistry(webNavigationAdapter.stateMachine)
     }
 
@@ -1124,10 +1129,11 @@ class RuntimeBridge(
         }
 
     override fun canReceiveTabMessage(targetTabId: String): Boolean {
-        return ownExtensionId == null && tabId != null && tabId == targetTabId && webView != null
+        return !isDisposed && ownExtensionId == null && tabId != null && tabId == targetTabId && webView != null
     }
 
     override fun canReceiveRuntimeMessage(targetExtensionId: String, sender: ExtensionSender): Boolean {
+        if (isDisposed || contextTypeOverride == ExtensionContextType.USER_SCRIPT) return false
         val own = ownExtensionId?.lowercase()?.trim() ?: return false
         val cleanTarget = targetExtensionId.lowercase().trim()
         if (own != cleanTarget || webView == null) return false
@@ -1141,12 +1147,23 @@ class RuntimeBridge(
         return true
     }
 
+    private fun notifyNoReceiver(resolvedTargetExtId: String, callbackId: String?) {
+        if (callbackId.isNullOrBlank()) return
+        messageBus.broadcastResponse(
+            resolvedTargetExtId,
+            callbackId,
+            JSONObject().put("__orionNoReceiver", true)
+        )
+        messageRouter?.scheduleNoReceiver(resolvedTargetExtId, callbackId)
+    }
+
     override fun onStructuredMessageReceived(
         sender: ExtensionSender,
         message: JSONObject,
         callbackId: String?,
         targetTabId: String?
     ) {
+        if (isDisposed) return
         val view = webView ?: return
         val tab = tabId
 
@@ -1192,7 +1209,11 @@ class RuntimeBridge(
 
         val resolvedTargetExtId = (targetExtensionId ?: ownExtId ?: sender.extensionId).lowercase().trim()
 
-        view.post {
+        val posted = view.post {
+            if (isDisposed) {
+                notifyNoReceiver(resolvedTargetExtId, callbackId)
+                return@post
+            }
             try {
                 val isWrapped = realPayload.optBoolean("__is_wrapped__", false)
                 val msgStr = if (isWrapped) {
@@ -1222,21 +1243,36 @@ class RuntimeBridge(
                 val cbParam = callbackId?.let { JSONObject.quote(it) } ?: "null"
                 val targetExtToPass = JSONObject.quote(resolvedTargetExtId)
 
+                val evalCompleted = java.util.concurrent.atomic.AtomicBoolean(false)
+                val evalWatchdog = if (callbackId != null) {
+                    Runnable {
+                        if (evalCompleted.compareAndSet(false, true)) {
+                            notifyNoReceiver(resolvedTargetExtId, callbackId)
+                        }
+                    }
+                } else null
+                if (evalWatchdog != null) {
+                    mainHandler.postDelayed(evalWatchdog, 1_500L)
+                }
+
                 view.evaluateJavascript(
                     "(function(){ if(typeof window._extOnMessage !== 'function'){ return 'NO_HANDLER'; } return window._extOnMessage($targetExtToPass, $msgStr, $senderJson, $cbParam); })()"
                 ) { evalRes ->
+                    if (evalWatchdog != null) mainHandler.removeCallbacks(evalWatchdog)
+                    if (!evalCompleted.compareAndSet(false, true) && callbackId != null) {
+                        return@evaluateJavascript
+                    }
                     if (callbackId != null && (evalRes == null || evalRes == "\"NO_HANDLER\"" || evalRes == "\"NO_LISTENER\"" || evalRes == "null")) {
-                        messageBus.broadcastResponse(
-                            resolvedTargetExtId,
-                            callbackId,
-                            JSONObject().put("__orionNoReceiver", true)
-                        )
-                        messageRouter?.scheduleNoReceiver(resolvedTargetExtId, callbackId)
+                        notifyNoReceiver(resolvedTargetExtId, callbackId)
                     }
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
+                notifyNoReceiver(resolvedTargetExtId, callbackId)
             }
+        }
+        if (!posted && callbackId != null) {
+            notifyNoReceiver(resolvedTargetExtId, callbackId)
         }
     }
 

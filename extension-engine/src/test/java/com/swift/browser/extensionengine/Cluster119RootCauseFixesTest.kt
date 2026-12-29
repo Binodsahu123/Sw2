@@ -1,0 +1,248 @@
+package com.swift.browser.extensionengine
+
+import android.content.Context
+import android.os.Looper
+import android.webkit.WebView
+import androidx.test.core.app.ApplicationProvider
+import com.swift.browser.extensionv8.V8WorkerBootstrap
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+@RunWith(RobolectricTestRunner::class)
+class Cluster119RootCauseFixesTest {
+
+    @Test
+    fun dnrBootstrapRecognizesLowercasePermissionAndGatesUnpermittedDnr() {
+        val script = V8WorkerBootstrap.buildDefaultBootstrapScript(
+            extensionId = "gighmmpiobklfepjocnamgkkbiglidom",
+            manifestJson = """{"version":"5.0.0","permissions":["declarativeNetRequest"]}""",
+            messagesJson = "{}",
+            grantedPermissionsJson = """["declarativenetrequest"]"""
+        )
+
+        assertTrue(
+            "Lowercase DNR keys must be checked so ExtensionPermissionAdapter.getAll() output works",
+            script.contains("declarativenetrequest: true")
+        )
+        assertTrue(
+            "__hasDnrPermission must normalize casing with toLowerCase()",
+            script.contains(".toLowerCase().trim()")
+        )
+        assertTrue(
+            "Unpermitted chrome.declarativeNetRequest must not fall back to __dynamicNamespace Proxy",
+            script.contains("__gatedChromeNamespaces[prop]")
+        )
+        assertTrue(
+            "__dynamicNamespace Proxy must preserve native Function toString/valueOf",
+            script.contains("__nativeFunctionProps[prop]")
+        )
+    }
+
+    @Test
+    fun serviceWorkerRegistryBumpsLastActiveTimestampOnRequestRegisterAndComplete() {
+        val registry = ServiceWorkerRegistry()
+        val extId = "gighmmpiobklfepjocnamgkkbiglidom"
+        val worker = registry.register(extId, "bg.js", isMV3 = true)
+        assertTrue(registry.transitionState(extId, ServiceWorkerState.STARTING))
+        assertTrue(registry.transitionState(extId, ServiceWorkerState.RUNNING))
+
+        worker.lastActiveTimestamp = System.currentTimeMillis() - 60_000L
+        assertTrue(registry.registerRequest(extId, "v8_req_588", worker.workerGenerationId, 30_000L, "storage.get"))
+        assertTrue("registerRequest must refresh lastActiveTimestamp", System.currentTimeMillis() - worker.lastActiveTimestamp < 5_000L)
+        assertTrue(worker.hasActiveKeepalives())
+
+        worker.lastActiveTimestamp = System.currentTimeMillis() - 60_000L
+        registry.completeRequest(extId, "v8_req_588", ok = true)
+        assertFalse(worker.hasActiveKeepalives())
+        assertTrue(
+            "completeRequest must refresh lastActiveTimestamp so idle shutdown never interrupts ResolveHostCall microtasks",
+            System.currentTimeMillis() - worker.lastActiveTimestamp < 5_000L
+        )
+    }
+
+    @Test
+    fun userScriptAndDisposedBridgesDoNotCaptureRuntimeMessages() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val api = ExtensionEngineApi.getInstance(context)
+        val engine = api.extensionManager.engine as ExtensionEngineImpl
+        val extId = "siderextabcdefghijklmnopqrstuvwx"
+
+        val swSender = ExtensionSender(
+            extensionId = extId,
+            contextType = ExtensionContextType.SERVICE_WORKER
+        )
+
+        val userScriptWebView = WebView(context)
+        val userScriptBridge = engine.createBridge(
+            webView = userScriptWebView,
+            tabId = "tab-1",
+            contextTypeOverride = ExtensionContextType.USER_SCRIPT,
+            ownExtensionId = extId,
+            registerOnMessageBus = false
+        )
+        assertFalse(
+            "USER_SCRIPT bridge with registerOnMessageBus=false must not act as runtime message target",
+            engine.messageBus.hasAnyRuntimeTarget(extId, swSender)
+        )
+        userScriptBridge.dispose()
+
+        val popupWebView = WebView(context)
+        val popupBridge = engine.createBridge(
+            webView = popupWebView,
+            tabId = null,
+            contextTypeOverride = ExtensionContextType.POPUP,
+            ownExtensionId = extId,
+            registerOnMessageBus = true
+        )
+        assertTrue(
+            "Live popup RuntimeBridge must act as runtime message target",
+            engine.messageBus.hasAnyRuntimeTarget(extId, swSender)
+        )
+        popupBridge.dispose()
+        assertFalse(
+            "Disposed popup RuntimeBridge must immediately stop claiming runtime messages",
+            engine.messageBus.hasAnyRuntimeTarget(extId, swSender)
+        )
+    }
+
+    @Test
+    fun deadWebViewRuntimeBridgeFastFailsRuntimeSendMessageViaNoReceiver() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val registry = ExtensionRegistryImpl()
+        val extId = "siderdeadviewabcdefghijklmnopqrst"
+        registry.register(
+            ParsedExtension(
+                id = extId,
+                name = "Sider Test",
+                version = "1.0.0",
+                description = "Test",
+                manifestVersion = 3,
+                permissions = listOf("storage"),
+                hostPermissions = emptyList(),
+                backgroundScripts = listOf("sw.js"),
+                isServiceWorker = true,
+                contentScripts = emptyList(),
+                actionPopup = "popup.html",
+                optionsPage = ""
+            )
+        )
+        val swRegistry = ServiceWorkerRegistry(context, registry)
+        val messageBus = MessageBus()
+        val portManager = PortManager(messageBus)
+        val permissionAdapter = ExtensionPermissionAdapter(context).apply { setRegistry(registry) }
+        val permissionManager = PermissionManager(context, permissionAdapter)
+        val wakeController = ServiceWorkerWakeController(swRegistry)
+        val messageRouter = ExtensionMessageRouter(
+            registry = registry,
+            permissionManager = permissionManager,
+            messageBus = messageBus,
+            portManager = portManager,
+            swRegistry = swRegistry,
+            swWakeController = wakeController
+        )
+
+        val engine = (ExtensionEngineApi.getInstance(context).extensionManager.engine as ExtensionEngineImpl)
+        val deadView = object : WebView(context) {
+            override fun getUrl(): String = "chrome-extension://$extId/sidepanel.html"
+            override fun post(action: Runnable?): Boolean = false
+        }
+        val bridge = RuntimeBridge(
+            context = context,
+            webView = deadView,
+            storageManager = engine.storageManager,
+            storageBackend = engine.storageBackend,
+            messageBus = messageBus,
+            delegate = null,
+            eventManager = engine.eventManager,
+            tabId = null,
+            portManager = portManager,
+            tabBridge = engine.tabBridge,
+            registry = registry,
+            permissionManager = permissionManager,
+            isPrivate = false,
+            privateSessionId = null,
+            coreServices = engine.coreServices,
+            webNavigationAdapter = engine.webNavigationAdapter,
+            tabsAdapter = engine.tabsAdapter,
+            windowsAdapter = engine.windowsAdapter,
+            tabGroupsAdapter = engine.tabGroupsAdapter,
+            sessionsAdapter = engine.sessionsAdapter,
+            cookieAdapter = engine.cookieAdapter,
+            bookmarksAdapter = engine.bookmarksAdapter,
+            historyAdapter = engine.historyAdapter,
+            downloadsAdapter = engine.downloadsAdapter,
+            browsingDataAdapter = engine.browsingDataAdapter,
+            privacyAdapter = engine.privacyAdapter,
+            contentSettingsAdapter = engine.contentSettingsAdapter,
+            offscreenAdapter = engine.offscreenAdapter,
+            userScriptsAdapter = engine.userScriptsAdapter,
+            powerAdapter = engine.powerAdapter,
+            messageRouter = messageRouter,
+            contextTypeOverride = ExtensionContextType.SIDE_PANEL,
+            forcedOwnExtensionId = extId,
+            serviceWorkerRegistry = swRegistry,
+            serviceWorkerWakeController = wakeController,
+            permissionsAdapter = permissionAdapter,
+            dnrAdapter = engine.dnrAdapter,
+            webRequestAdapter = engine.webRequestAdapter,
+            scriptingAdapter = engine.scriptingAdapter,
+            actionAdapter = engine.actionAdapter,
+            contextMenusAdapter = engine.contextMenusAdapter,
+            commandsAdapter = engine.commandsAdapter,
+            omniboxAdapter = engine.omniboxAdapter,
+            sidePanelAdapter = engine.sidePanelAdapter,
+            managementAdapter = engine.managementAdapter,
+            topSitesAdapter = engine.topSitesAdapter,
+            idleAdapter = engine.idleAdapter,
+            ttsAdapter = engine.ttsAdapter,
+            searchAdapter = engine.searchAdapter,
+            alarmsAdapter = engine.alarmsAdapter,
+            systemAdapter = engine.systemAdapter,
+            notificationsAdapter = engine.notificationsAdapter,
+            registerOnMessageBus = true
+        )
+
+        try {
+            val swSender = ExtensionSender(extensionId = extId, contextType = ExtensionContextType.SERVICE_WORKER)
+            val errRef = AtomicReference<String?>(null)
+            val latch = CountDownLatch(1)
+
+            messageRouter.handleSendMessage(
+                sender = swSender,
+                targetExtensionId = extId,
+                payload = JSONObject().put("ping", true),
+                callbackId = "cb_dead_view_1",
+                expectsResponse = true
+            ) { _, err ->
+                errRef.set(err)
+                latch.countDown()
+            }
+
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+            assertTrue("Dead WebView must fast-fail via scheduleNoReceiver", latch.await(2, TimeUnit.SECONDS))
+            assertNotNull(errRef.get())
+            assertTrue(errRef.get()!!.contains("Receiving end does not exist"))
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun pageBootstrapIncludesNoReceiverOnDispatchEventAndAsyncPromiseTracking() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = ExtensionEngineApi.getInstance(context).extensionManager.engine as ExtensionEngineImpl
+        val script = engine.compileBootstrapScript("test_ext_id")
+        assertTrue(script.contains("dispatchRes === \"NO_LISTENER\""))
+        assertTrue(script.contains("pendingAsyncPromises"))
+    }
+}

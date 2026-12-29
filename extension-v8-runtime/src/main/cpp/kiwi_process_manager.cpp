@@ -95,7 +95,10 @@ int32_t KiwiProcessManager::ResolveAdaptiveHeapLimitMb(int32_t requestedMb) cons
         maxCapMb = is64Bit ? 192 : 80;
     }
 
-    const int32_t base = requestedMb > 0 ? requestedMb : (is64Bit ? 256 : 96);
+    int32_t base = requestedMb > 0 ? requestedMb : (is64Bit ? 256 : 96);
+    if (is64Bit && totalRamMb >= 6144ULL && base == 256) {
+        base = 384;
+    }
     return std::clamp(base, 32, maxCapMb);
 }
 

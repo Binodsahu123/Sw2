@@ -21,9 +21,15 @@ struct WorkerInstance {
     // Never held across v8::Locker, JS execution, or Isolate::Dispose().
     std::mutex isolatePtrMutex;
     std::atomic<bool> disposed{false};
+    std::atomic<bool> heapLimitExceeded{false};
 #if ORION_HAS_V8
     v8::Isolate* isolate = nullptr;
     v8::ArrayBuffer::Allocator* allocator = nullptr;
+    struct HeapCallbackContext {
+        v8::Isolate* isolate = nullptr;
+        std::atomic<bool>* heapLimitExceeded = nullptr;
+    };
+    HeapCallbackContext heapCallbackCtx;
 #else
     void* isolate = nullptr;
 #endif

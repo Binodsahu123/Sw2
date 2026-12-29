@@ -205,6 +205,17 @@ class ExtensionOffscreenAdapter(
                         }
                     }
 
+                    val finishOnce = java.util.concurrent.atomic.AtomicBoolean(false)
+                    lateinit var readyTimeout: Runnable
+                    val completeDocumentReady = {
+                        if (finishOnce.compareAndSet(false, true)) {
+                            mainHandler.removeCallbacks(readyTimeout)
+                            if (cont.isActive) cont.resume(Unit, onCancellation = null)
+                        }
+                    }
+                    readyTimeout = Runnable { completeDocumentReady() }
+                    mainHandler.postDelayed(readyTimeout, 4_000L)
+
                     var fallbackInjected = false
                     webView.webViewClient = object : WebViewClient() {
                         override fun shouldInterceptRequest(
@@ -237,6 +248,7 @@ class ExtensionOffscreenAdapter(
                                     view.evaluateJavascript("$urlShimScript\n$bootstrapScript", null)
                                 }
                             }
+                            completeDocumentReady()
                         }
                     }
 
@@ -274,8 +286,15 @@ class ExtensionOffscreenAdapter(
 
                     doc.webView = webView
                     activeDocuments[extId] = doc
-                    if (cont.isActive) cont.resume(Unit, onCancellation = null)
+                    cont.invokeOnCancellation {
+                        finishOnce.set(true)
+                        mainHandler.removeCallbacks(readyTimeout)
+                        activeDocuments.remove(extId, doc)
+                        mainHandler.post { destroyDocumentOnMain(doc) }
+                    }
                 } catch (e: Exception) {
+                    activeDocuments.remove(extId, doc)
+                    destroyDocumentOnMain(doc)
                     if (cont.isActive) cont.resumeWith(Result.failure(e))
                 }
             }

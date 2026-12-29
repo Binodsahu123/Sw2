@@ -181,6 +181,7 @@ class ServiceWorkerRegistry(
         val worker = workers[id] ?: return false
         if (!worker.enabled || worker.state == ServiceWorkerState.UNINSTALLED) return false
         worker.addKeepalive(reasonType, handle, owner, requestId, eventId)
+        worker.lastActiveTimestamp = System.currentTimeMillis()
         val bounded = timeoutMs.coerceIn(1_000L, 120_000L)
         requestTimeouts.schedule({
             val current = workers[id] ?: return@schedule
@@ -217,6 +218,7 @@ class ServiceWorkerRegistry(
             owner = owner
         )
         worker.pendingRequests[requestId] = record
+        worker.lastActiveTimestamp = System.currentTimeMillis()
         worker.addKeepalive(
             t = "API_REQUEST",
             h = requestId,
@@ -252,6 +254,7 @@ class ServiceWorkerRegistry(
             ServiceWorkerRequestState.FAILED
         }
         worker.removeKeepalive(requestId)
+        worker.lastActiveTimestamp = System.currentTimeMillis()
     }
 
     @Synchronized

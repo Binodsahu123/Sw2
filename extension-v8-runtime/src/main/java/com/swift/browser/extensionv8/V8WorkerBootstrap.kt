@@ -747,16 +747,16 @@ object V8WorkerBootstrap {
                     var __grantedPermsRaw = ${grantedPermsLiteral};
                     var __hasDnrPermission = (function() {
                         var dnrNames = {
-                            declarativeNetRequest: true,
-                            declarativeNetRequestWithHostAccess: true,
-                            declarativeNetRequestFeedback: true
+                            declarativenetrequest: true,
+                            declarativenetrequestwithhostaccess: true,
+                            declarativenetrequestfeedback: true
                         };
                         try {
                             if (typeof __grantedPermsRaw === 'string') {
                                 var gp = JSON.parse(__grantedPermsRaw || '[]');
                                 if (Array.isArray(gp)) {
                                     for (var gi = 0; gi < gp.length; gi++) {
-                                        if (dnrNames[gp[gi]]) return true;
+                                        if (dnrNames[String(gp[gi] || '').toLowerCase().trim()]) return true;
                                     }
                                     return false;
                                 }
@@ -764,7 +764,7 @@ object V8WorkerBootstrap {
                             var mf = JSON.parse(__manifestJson || '{}') || {};
                             if (Array.isArray(mf.permissions)) {
                                 for (var mi = 0; mi < mf.permissions.length; mi++) {
-                                    if (dnrNames[mf.permissions[mi]]) return true;
+                                    if (dnrNames[String(mf.permissions[mi] || '').toLowerCase().trim()]) return true;
                                 }
                                 return false;
                             }
@@ -1236,7 +1236,8 @@ object V8WorkerBootstrap {
                             request: function(permissions, cb) {
                                 var pList = (permissions && Array.isArray(permissions.permissions)) ? permissions.permissions : [];
                                 var requestsDnr = pList.some(function(p) {
-                                    return p === 'declarativeNetRequest' || p === 'declarativeNetRequestWithHostAccess' || p === 'declarativeNetRequestFeedback';
+                                    var lower = String(p || '').toLowerCase().trim();
+                                    return lower === 'declarativenetrequest' || lower === 'declarativenetrequestwithhostaccess' || lower === 'declarativenetrequestfeedback';
                                 });
                                 if (typeof cb === 'function') {
                                     return __callHost('permissions.request', [permissions], function(granted) {
@@ -6105,6 +6106,17 @@ object V8WorkerBootstrap {
                     // to the host instead of failing with 'undefined is not a function'.
                     // Events are registered lazily with the same host event registry used
                     // by the explicit namespace definitions above.
+                    var __ignoredChromeProps = {
+                        '__esModule': true, 'default': true, 'then': true, 'catch': true,
+                        'finally': true, 'toJSON': true, 'valueOf': true, 'toString': true,
+                        'constructor': true, 'prototype': true, '\u0024\u0024typeof': true, 'nodeType': true
+                    };
+                    var __nativeFunctionProps = {
+                        'valueOf': true, 'toString': true, 'constructor': true, 'prototype': true
+                    };
+                    var __gatedChromeNamespaces = {
+                        'declarativeNetRequest': true
+                    };
                     function __dynamicNamespace(path) {
                         var callable = function() {
                             return __callHost(path, Array.prototype.slice.call(arguments));
@@ -6112,8 +6124,9 @@ object V8WorkerBootstrap {
                         if (typeof Proxy !== 'undefined') {
                             return new Proxy(callable, {
                                 get: function(target, prop) {
-                                    if (prop === 'then' || prop === 'catch' || prop === 'finally') return undefined;
                                     if (typeof prop !== 'string') return target[prop];
+                                    if (__nativeFunctionProps[prop]) return target[prop];
+                                    if (__ignoredChromeProps[prop]) return undefined;
                                     if (/^on[A-Z]/.test(prop)) return __createEvent(path + '.' + prop);
                                     return __dynamicNamespace(path + '.' + prop);
                                 },
@@ -6124,24 +6137,20 @@ object V8WorkerBootstrap {
                         }
                         return callable;
                     }
+                    if (__hasDnrPermission) {
+                        global.chrome.declarativeNetRequest = __dnrApiObj;
+                    }
                     if (typeof Proxy !== 'undefined') {
-                        var __ignoredChromeProps = {
-                            '__esModule': true, 'default': true, 'then': true, 'catch': true,
-                            'finally': true, 'toJSON': true, 'valueOf': true, 'toString': true,
-                            'constructor': true, 'prototype': true, '\u0024\u0024typeof': true, 'nodeType': true
-                        };
                         global.chrome = new Proxy(global.chrome, {
                             get: function(target, prop) {
                                 if (prop in target || typeof prop !== 'string') return target[prop];
+                                if (__gatedChromeNamespaces[prop]) return target[prop];
                                 if (__ignoredChromeProps[prop]) return undefined;
                                 if (/^on[A-Z]/.test(prop)) return __createEvent(prop);
                                 return __dynamicNamespace(prop);
                             }
                         });
                         global.browser = global.chrome;
-                    if (__hasDnrPermission) {
-                        global.chrome.declarativeNetRequest = __dnrApiObj;
-                    }
                     }
 
                     // 10. importScripts implementation

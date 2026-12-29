@@ -177,7 +177,9 @@ fun BrowserScreen(
     val developerToolsEngine = remember(context) { DeveloperToolsEngine.get(context) }
 
     // Extension Engine Integration
-    val extensionApi = remember(context) { com.swift.browser.extensionengine.ExtensionEngineApi.getInstance(context) }
+    val extensionApi = remember(context, viewModel) {
+        viewModel.extensionApi ?: com.swift.browser.extensionengine.ExtensionEngineApi.getInstance(context)
+    }
     val extensionUiState by extensionApi.uiState.collectAsState()
     val extensionActionStateVersion by extensionApi.actionStateVersion.collectAsState()
 

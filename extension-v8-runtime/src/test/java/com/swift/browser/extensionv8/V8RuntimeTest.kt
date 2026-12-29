@@ -90,6 +90,9 @@ class V8RuntimeTest {
             "[\"storage\"]"
         )
         assertTrue("Optional DNR gate must embed __hasDnrPermission check", optionalDnrOnlyScript.contains("var __hasDnrPermission"))
+        assertTrue("Bootstrap must normalize lowercase DNR permissions", optionalDnrOnlyScript.contains("declarativenetrequest"))
+        assertTrue("Bootstrap must gate chrome.declarativeNetRequest when unpermitted", optionalDnrOnlyScript.contains("__gatedChromeNamespaces"))
+        assertTrue("Dynamic namespace proxy must preserve native toString/valueOf", optionalDnrOnlyScript.contains("__nativeFunctionProps"))
         assertTrue("V8BuildContract must declare all 4 ABIs", V8BuildContract.SUPPORTED_ABIS.containsAll(listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")))
     }
 

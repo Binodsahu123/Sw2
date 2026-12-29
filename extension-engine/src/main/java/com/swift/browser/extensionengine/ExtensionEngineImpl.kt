@@ -1341,7 +1341,8 @@ class ExtensionEngineImpl(
         contextTypeOverride: ExtensionContextType? = null,
         ownExtensionId: String? = null,
         frameId: Int? = null,
-        documentId: String? = null
+        documentId: String? = null,
+        registerOnMessageBus: Boolean = true
     ): RuntimeBridge {
         val bridge = RuntimeBridge(
             context = context,
@@ -1403,6 +1404,7 @@ class ExtensionEngineImpl(
             serviceWorkerWakeController = swWakeController,
             proxyAdapter = proxyAdapter,
             fontSettingsAdapter = fontSettingsAdapter,
+            registerOnMessageBus = registerOnMessageBus,
             onReloadRequested = { reloadedId ->
                 val targetExt = registry.getExtension(reloadedId)
                 if (targetExt != null && registry.isExtensionEnabled(reloadedId)) {
@@ -1886,7 +1888,12 @@ class ExtensionEngineImpl(
                             : { id: extId, extensionId: extId };
                         const cbId = payload.callbackId || payload.messageId || "";
                         if (typeof window._extOnMessage === "function") {
-                            window._extOnMessage(extId, msg, sender, cbId);
+                            const dispatchRes = window._extOnMessage(extId, msg, sender, cbId);
+                            if (dispatchRes === "NO_LISTENER" && cbId) {
+                                try {
+                                    window._orionPostMessage("runtime.noReceiver", [cbId], "norecv_" + Date.now(), extId);
+                                } catch (_) {}
+                            }
                             return;
                         }
                     }
@@ -3561,11 +3568,14 @@ class ExtensionEngineImpl(
                         }
                     };
                     let asyncPending = false;
+                    let explicitAsyncTrue = false;
+                    let pendingAsyncPromises = 0;
                     listeners.slice().forEach(cb => {
                         try {
                             const res = cb(message, sender, sendResponse);
                             if (res === true) {
                                 asyncPending = true;
+                                explicitAsyncTrue = true;
                                 if (window._isServiceWorkerContext && callbackId && !responseSent && !keepaliveHandle) {
                                     keepaliveHandle = "msg_" + callbackId;
                                     try {
@@ -3574,6 +3584,7 @@ class ExtensionEngineImpl(
                                 }
                             } else if (res && typeof res.then === "function") {
                                 asyncPending = true;
+                                pendingAsyncPromises++;
                                 if (window._isServiceWorkerContext && callbackId && !responseSent && !keepaliveHandle) {
                                     keepaliveHandle = "msg_" + callbackId;
                                     try {
@@ -3581,9 +3592,17 @@ class ExtensionEngineImpl(
                                     } catch (_) {}
                                 }
                                 res.then(val => {
-                                    sendResponse(val !== undefined ? val : null);
+                                    pendingAsyncPromises = Math.max(0, pendingAsyncPromises - 1);
+                                    if (!responseSent && (val !== undefined || (!explicitAsyncTrue && pendingAsyncPromises === 0))) {
+                                        sendResponse(val !== undefined ? val : null);
+                                    }
                                 }).catch(err => {
-                                    endKeepalive();
+                                    pendingAsyncPromises = Math.max(0, pendingAsyncPromises - 1);
+                                    if (!responseSent && !explicitAsyncTrue && pendingAsyncPromises === 0 && callbackId) {
+                                        sendResponse(null);
+                                    } else if (!responseSent && pendingAsyncPromises === 0) {
+                                        endKeepalive();
+                                    }
                                     console.error("Async runtime.onMessage listener rejected:", err);
                                 });
                             }

@@ -4,6 +4,7 @@
 #if ORION_HAS_V8
 #include <v8.h>
 #endif
+#include <atomic>
 #include <string>
 #include <map>
 #include <mutex>
@@ -42,12 +43,16 @@ public:
     const std::string& GetExtensionId() const { return m_extensionId; }
     int GetGenerationId() const { return m_generationId; }
     bool IsModule() const { return m_isModule; }
+    void MarkStopping() { m_stopping.store(true, std::memory_order_release); }
+    void SetHeapLimitFlag(const std::atomic<bool>* flag) { m_heapLimitExceeded = flag; }
     size_t GetHeapAllocated();
 
 private:
     std::string m_extensionId;
     int m_generationId;
     bool m_isModule;
+    std::atomic<bool> m_stopping{false};
+    const std::atomic<bool>* m_heapLimitExceeded = nullptr;
     std::string m_scriptPath;
     std::string m_bootstrapScript;
     std::string m_extensionRootPath;
@@ -70,6 +75,10 @@ private:
         std::string& outSource,
         std::uintmax_t maxBytes,
         std::string* outError) const;
+    bool HandleTerminatedExecution(
+        const char* phase,
+        const std::string& detail = "",
+        v8::Isolate* isolate = nullptr);
     static std::string FormatException(
         v8::Isolate* isolate,
         v8::Local<v8::Context> context,

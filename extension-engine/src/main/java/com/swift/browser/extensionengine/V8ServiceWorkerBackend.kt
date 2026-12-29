@@ -1558,6 +1558,9 @@ class V8ServiceWorkerBackend(
         // and only then calls the completion callback.
         try {
             val onDelivered: (Boolean) -> Unit = { delivered ->
+                serviceWorkerRegistry?.getWorker(extensionId)?.let {
+                    it.lastActiveTimestamp = System.currentTimeMillis()
+                }
                 serviceWorkerRegistry?.completeRequest(
                     extensionId,
                     requestId,

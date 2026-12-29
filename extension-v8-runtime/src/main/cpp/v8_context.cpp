@@ -251,6 +251,37 @@ std::string SanitizeUnsupportedUnicodePropertyEscapes(const std::string& source)
 V8ExtensionContext::V8ExtensionContext(const std::string& extensionId, int generationId, bool isModule)
     : m_extensionId(extensionId), m_generationId(generationId), m_isModule(isModule) {}
 
+#if ORION_HAS_V8
+bool V8ExtensionContext::HandleTerminatedExecution(
+    const char* phase,
+    const std::string& detail,
+    v8::Isolate* isolate
+) {
+    v8::Isolate* target = isolate ? isolate : m_isolate;
+    if (target) {
+        target->CancelTerminateExecution();
+    }
+    if (m_stopping.load(std::memory_order_acquire)) {
+        LOGI("Worker stopping cleanly during %s (%s)", phase ? phase : "exec", detail.c_str());
+        return false;
+    }
+    const bool heapOom = m_heapLimitExceeded != nullptr &&
+        m_heapLimitExceeded->load(std::memory_order_acquire);
+    std::string msg = heapOom ? "V8_HEAP_LIMIT_EXCEEDED" : "V8_EXECUTION_TERMINATED";
+    if (phase && phase[0] != '\0') {
+        msg += ": ";
+        msg += phase;
+        if (!detail.empty()) {
+            msg += "(";
+            msg += detail;
+            msg += ")";
+        }
+    }
+    DispatchWorkerError(m_extensionId, m_generationId, msg);
+    return false;
+}
+#endif
+
 V8ExtensionContext::~V8ExtensionContext() {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
 #if ORION_HAS_V8
@@ -420,9 +451,7 @@ bool V8ExtensionContext::Initialize(v8::Isolate* isolate, const std::string& scr
         v8::Local<v8::Script> script;
         if (!v8::Script::Compile(context, source, &bootstrapOrigin).ToLocal(&script)) {
             if (try_catch.HasTerminated()) {
-                m_isolate->CancelTerminateExecution();
-                DispatchWorkerError(m_extensionId, m_generationId, "V8_EXECUTION_TERMINATED");
-                return false;
+                return HandleTerminatedExecution("Bootstrap compile");
             }
             const std::string errText = FormatException(m_isolate, context, try_catch);
             LOG_CRASH_BOUNDARY_E("[CRASH_BOUNDARY] Stage: bootstrap compilation | Status: ERROR | Extension: %s | Generation: %d | Error: %s",
@@ -434,9 +463,7 @@ bool V8ExtensionContext::Initialize(v8::Isolate* isolate, const std::string& scr
         v8::Local<v8::Value> result;
         if (!script->Run(context).ToLocal(&result)) {
             if (try_catch.HasTerminated()) {
-                m_isolate->CancelTerminateExecution();
-                DispatchWorkerError(m_extensionId, m_generationId, "V8_EXECUTION_TERMINATED");
-                return false;
+                return HandleTerminatedExecution("Bootstrap execution");
             }
             const std::string errText = FormatException(m_isolate, context, try_catch);
             LOG_CRASH_BOUNDARY_E("[CRASH_BOUNDARY] Stage: bootstrap compilation | Status: ERROR | Extension: %s | Generation: %d | RunError: %s",
@@ -528,9 +555,7 @@ bool V8ExtensionContext::ExecuteScriptWithResult(const std::string& scriptConten
     v8::Local<v8::Script> script;
     if (!v8::Script::Compile(context, source, &origin).ToLocal(&script)) {
         if (try_catch.HasTerminated()) {
-            m_isolate->CancelTerminateExecution();
-            DispatchWorkerError(m_extensionId, m_generationId, "V8_EXECUTION_TERMINATED");
-            return false;
+            return HandleTerminatedExecution("Script compile");
         }
         const std::string errText = FormatException(m_isolate, context, try_catch);
         bool recovered = false;
@@ -562,9 +587,7 @@ bool V8ExtensionContext::ExecuteScriptWithResult(const std::string& scriptConten
     v8::Local<v8::Value> result;
     if (!script->Run(context).ToLocal(&result)) {
         if (try_catch.HasTerminated()) {
-            m_isolate->CancelTerminateExecution();
-            DispatchWorkerError(m_extensionId, m_generationId, "V8_EXECUTION_TERMINATED");
-            return false;
+            return HandleTerminatedExecution("ExecuteScript");
         }
         const std::string errText = FormatException(m_isolate, context, try_catch);
         LOG_CRASH_BOUNDARY_E("[CRASH_BOUNDARY] Stage: worker script compilation/evaluation | Status: ERROR | Extension: %s | Generation: %d | RunError: %s",
@@ -580,10 +603,7 @@ bool V8ExtensionContext::ExecuteScriptWithResult(const std::string& scriptConten
 
     m_isolate->PerformMicrotaskCheckpoint();
     if (try_catch.HasTerminated() || m_isolate->IsExecutionTerminating()) {
-        m_isolate->CancelTerminateExecution();
-        DispatchWorkerError(m_extensionId, m_generationId,
-                            "V8_EXECUTION_TERMINATED: Microtask checkpoint interrupted in ExecuteScript [v8_context.cpp:582]");
-        return false;
+        return HandleTerminatedExecution("Microtask checkpoint interrupted in ExecuteScript");
     }
     V8EngineRuntime::PumpMessageLoop(m_isolate);
 
@@ -805,10 +825,7 @@ bool V8ExtensionContext::DispatchEvent(const std::string& eventName, const std::
     v8::Local<v8::Value> argv[2] = { eventValue, payloadValue };
     if (v8::Local<v8::Function>::Cast(dispatchValue)->Call(context, context->Global(), 2, argv).IsEmpty()) {
         if (try_catch.HasTerminated()) {
-            m_isolate->CancelTerminateExecution();
-            DispatchWorkerError(m_extensionId, m_generationId,
-                                std::string("V8_EXECUTION_TERMINATED: Event=") + eventName + " [v8_context.cpp:803]");
-            return false;
+            return HandleTerminatedExecution("Event", eventName);
         }
         v8::String::Utf8Value err(m_isolate, try_catch.Exception());
         LOG_CRASH_BOUNDARY_E("[CRASH_BOUNDARY] Stage: first lifecycle event dispatch | Status: ERROR | Extension: %s | Generation: %d | Error: %s",
@@ -819,10 +836,7 @@ bool V8ExtensionContext::DispatchEvent(const std::string& eventName, const std::
     }
     m_isolate->PerformMicrotaskCheckpoint();
     if (try_catch.HasTerminated() || m_isolate->IsExecutionTerminating()) {
-        m_isolate->CancelTerminateExecution();
-        DispatchWorkerError(m_extensionId, m_generationId,
-                            std::string("V8_EXECUTION_TERMINATED: Microtask checkpoint interrupted in DispatchEvent(") + eventName + ") [v8_context.cpp:814]");
-        return false;
+        return HandleTerminatedExecution("Microtask checkpoint interrupted in DispatchEvent", eventName);
     }
     V8EngineRuntime::PumpMessageLoop(m_isolate);
     LOG_CRASH_BOUNDARY_I("[CRASH_BOUNDARY] Stage: first lifecycle event dispatch | Status: SUCCESS | Extension: %s | Generation: %d | Event: %s",
@@ -872,10 +886,7 @@ bool V8ExtensionContext::ResolveHostCall(const std::string& requestId, const std
     v8::Local<v8::Value> callResult;
     if (!v8::Local<v8::Function>::Cast(resolveValue)->Call(context, context->Global(), 3, argv).ToLocal(&callResult)) {
         if (try_catch.HasTerminated()) {
-            m_isolate->CancelTerminateExecution();
-            DispatchWorkerError(m_extensionId, m_generationId,
-                                std::string("V8_EXECUTION_TERMINATED: ResolveHostCall(") + requestId + ") [v8_context.cpp:863]");
-            return false;
+            return HandleTerminatedExecution("ResolveHostCall", requestId);
         }
         v8::String::Utf8Value err(m_isolate, try_catch.Exception());
         LOGE("Host-call response callback failed for %s/%s: %s", m_extensionId.c_str(), requestId.c_str(), *err ? *err : "unknown");
@@ -888,10 +899,7 @@ bool V8ExtensionContext::ResolveHostCall(const std::string& requestId, const std
     if (pumpMicrotasks) {
         m_isolate->PerformMicrotaskCheckpoint();
         if (try_catch.HasTerminated() || m_isolate->IsExecutionTerminating()) {
-            m_isolate->CancelTerminateExecution();
-            DispatchWorkerError(m_extensionId, m_generationId,
-                                std::string("V8_EXECUTION_TERMINATED: Microtask checkpoint interrupted in ResolveHostCall(") + requestId + ") [v8_context.cpp:876]");
-            return false;
+            return HandleTerminatedExecution("Microtask checkpoint interrupted in ResolveHostCall", requestId);
         }
         V8EngineRuntime::PumpMessageLoop(m_isolate);
     }
@@ -1266,9 +1274,7 @@ bool V8ExtensionContext::InitializeModule(v8::Local<v8::Context> context, const 
     v8::TryCatch tc(isolate);
     if (module->InstantiateModule(context, ResolveModuleCallback).IsNothing()) {
         if (tc.HasTerminated()) {
-            isolate->CancelTerminateExecution();
-            DispatchWorkerError(m_extensionId, m_generationId, "V8_EXECUTION_TERMINATED");
-            return false;
+            return HandleTerminatedExecution("ModuleInstantiate", targetPath, isolate);
         }
         const std::string errText = FormatException(isolate, context, tc);
         LOG_CRASH_BOUNDARY_E("[CRASH_BOUNDARY] Stage: worker script compilation/evaluation | Status: ERROR | Extension: %s | Generation: %d | ModuleInstantiateError: %s",
@@ -1281,9 +1287,7 @@ bool V8ExtensionContext::InitializeModule(v8::Local<v8::Context> context, const 
     v8::Local<v8::Value> value;
     if (!module->Evaluate(context).ToLocal(&value)) {
         if (tc.HasTerminated()) {
-            isolate->CancelTerminateExecution();
-            DispatchWorkerError(m_extensionId, m_generationId, "V8_EXECUTION_TERMINATED");
-            return false;
+            return HandleTerminatedExecution("ModuleEvaluate", targetPath, isolate);
         }
         const std::string errText = FormatException(isolate, context, tc);
         LOG_CRASH_BOUNDARY_E("[CRASH_BOUNDARY] Stage: worker script compilation/evaluation | Status: ERROR | Extension: %s | Generation: %d | ModuleEvaluateError: %s",
@@ -1724,10 +1728,7 @@ bool V8ExtensionContext::FireTimer(int timerId) {
     v8::Local<v8::Value> argv[1] = { arg };
     if (v8::Local<v8::Function>::Cast(value)->Call(context, context->Global(), 1, argv).IsEmpty()) {
         if (try_catch.HasTerminated()) {
-            m_isolate->CancelTerminateExecution();
-            DispatchWorkerError(m_extensionId, m_generationId,
-                                std::string("V8_EXECUTION_TERMINATED: FireTimer(") + std::to_string(timerId) + ") [v8_context.cpp:1708]");
-            return false;
+            return HandleTerminatedExecution("FireTimer", std::to_string(timerId));
         }
         if (try_catch.HasCaught()) {
             v8::String::Utf8Value err(m_isolate, try_catch.Exception());
@@ -1737,10 +1738,7 @@ bool V8ExtensionContext::FireTimer(int timerId) {
     }
     m_isolate->PerformMicrotaskCheckpoint();
     if (try_catch.HasTerminated() || m_isolate->IsExecutionTerminating()) {
-        m_isolate->CancelTerminateExecution();
-        DispatchWorkerError(m_extensionId, m_generationId,
-                            std::string("V8_EXECUTION_TERMINATED: Microtask checkpoint interrupted in FireTimer(") + std::to_string(timerId) + ") [v8_context.cpp:1718]");
-        return false;
+        return HandleTerminatedExecution("Microtask checkpoint interrupted in FireTimer", std::to_string(timerId));
     }
     V8EngineRuntime::PumpMessageLoop(m_isolate);
     return true;
