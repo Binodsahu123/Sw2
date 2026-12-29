@@ -559,5 +559,69 @@ class ThreeLayerRustAndWebViewHeaderTest {
         }
         bus.registerListener(backend)
         assertFalse(bus.hasAnyTargetForTab("tab_missing_999"))
+        assertFalse(bus.hasAnyRuntimeTarget(ext.id, sender))
+
+        // action.setIcon path map ({ "16": "icons/icon16.png" }) and chrome-extension://<id>/... URLs
+        val extDir = ExtensionDirectoryResolver.getExtensionDir(context, ext.id, ext.name)
+        val iconFile = File(extDir, "icons/icon16.png")
+        iconFile.parentFile?.mkdirs()
+        iconFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+        try {
+            val mapRes = actionAdapter.setIcon(
+                sender,
+                JSONObject().put("path", JSONObject().put("16", "icons/icon16.png").put("32", "icons/icon32.png")),
+                context
+            )
+            assertEquals("success", mapRes.getString("status"))
+            val urlRes = actionAdapter.setIcon(
+                sender,
+                JSONObject().put("path", "chrome-extension://${ext.id}/icons/icon16.png"),
+                context
+            )
+            assertEquals("success", urlRes.getString("status"))
+            var traversalRejected = false
+            try {
+                actionAdapter.setIcon(sender, JSONObject().put("path", "../outside.png"), context)
+            } catch (_: IllegalArgumentException) {
+                traversalRejected = true
+            }
+            assertTrue(traversalRejected)
+        } finally {
+            extDir.deleteRecursively()
+        }
+
+        // SW runtime.sendMessage fails fast when no extension UI context is open
+        val swRegistryLocal = ServiceWorkerRegistry(context, registry)
+        val eventManagerLocal = EventManager(bus, context)
+        val wakeControllerLocal = ServiceWorkerWakeController(
+            serviceWorkerRegistry = swRegistryLocal,
+            executionBackend = backend,
+            extensionRegistry = registry,
+            bootstrapScriptProvider = { "" },
+            permissionAdapter = permissionAdapter,
+            lifecyclePolicy = Mv3ServiceWorkerLifecycleCoordinator(swRegistryLocal)
+        )
+        val router = ExtensionMessageRouter(
+            registry = registry,
+            permissionManager = permManager,
+            messageBus = bus,
+            portManager = PortManager(bus),
+            swRegistry = swRegistryLocal,
+            swWakeController = wakeControllerLocal
+        )
+        val noRecvLatch = CountDownLatch(1)
+        var noRecvErr: String? = null
+        router.handleSendMessage(
+            sender = sender,
+            targetExtensionId = ext.id,
+            payload = JSONObject().put("ping", true),
+            callbackId = "cb_fast_fail_1",
+            expectsResponse = true
+        ) { _, err ->
+            noRecvErr = err
+            noRecvLatch.countDown()
+        }
+        assertTrue(noRecvLatch.await(1, TimeUnit.SECONDS))
+        assertEquals("Could not establish connection. Receiving end does not exist.", noRecvErr)
     }
 }

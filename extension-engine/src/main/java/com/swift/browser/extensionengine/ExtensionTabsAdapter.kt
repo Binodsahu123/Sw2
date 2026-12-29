@@ -341,11 +341,19 @@ class ExtensionTabsAdapter(
         }.distinct()
         runOnMainThreadSync {
             targets.forEach { uuid ->
+                val intId = TabIdMapper.getIntId(uuid)
                 tabEngine.closeTab(uuid)
                 if (tabEngine.getTab(uuid) != null) throw IllegalStateException("TabEngine did not close tab $uuid")
                 portManager.cleanupForTab(uuid)
                 tabZoomMap.remove(uuid)
                 tabZoomSettings.remove(uuid)
+                eventManager?.triggerEvent(
+                    "tabs.onRemoved",
+                    JSONObject().apply {
+                        put("tabId", intId)
+                        put("removeInfo", JSONObject().put("isWindowClosing", false))
+                    }
+                )
             }
         }
     }

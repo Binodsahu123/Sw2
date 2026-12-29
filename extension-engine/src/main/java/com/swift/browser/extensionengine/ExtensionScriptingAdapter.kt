@@ -18,7 +18,8 @@ class ExtensionScriptingAdapter(
     val scriptInjector: ScriptInjector,
     val cssInjector: CssInjector,
     val worldAwareScriptExecutor: WorldAwareScriptExecutor,
-    val permissionManager: PermissionManager? = null
+    val permissionManager: PermissionManager? = null,
+    private val tabUrlResolver: ((String) -> String?)? = null
 ) {
     private val resourceScope = CoroutineScope(
         Dispatchers.IO + SupervisorJob() + kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
@@ -86,6 +87,11 @@ class ExtensionScriptingAdapter(
                     break
                 }
             }
+        }
+
+        if (targetUrl == null) {
+            targetUrl = tabUrlResolver?.invoke(parsedTarget.rawTabId)
+                ?: tabUrlResolver?.invoke(resolvedTabId)
         }
 
         if (targetUrl == null) {

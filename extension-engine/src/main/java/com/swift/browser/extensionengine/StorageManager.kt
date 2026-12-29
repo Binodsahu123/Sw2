@@ -47,6 +47,15 @@ class StorageManager(
 
     private val accessLevels = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
     private val writeCounters = ConcurrentHashMap<String, MutableList<Long>>()
+    private val cachedManagedSchemas = ConcurrentHashMap<String, JSONObject>()
+
+    fun clearManagedSchemaCache(extensionId: String? = null) {
+        if (extensionId.isNullOrBlank()) {
+            cachedManagedSchemas.clear()
+        } else {
+            cachedManagedSchemas.remove(extensionId.lowercase().trim())
+        }
+    }
 
     private fun checkAreaSupported(area: String) {
         if (area == "managed" || area == "sync" || area == "local" || area == "session") {
@@ -65,22 +74,25 @@ class StorageManager(
         return result
     }
 
-    private fun getManagedStorage(extensionId: String, keys: Any?): JSONObject {
-        val ctx = context ?: throw IllegalArgumentException("MANAGED_STORAGE_UNAVAILABLE")
-        val reg = registry ?: throw IllegalArgumentException("MANAGED_STORAGE_UNAVAILABLE")
-        val ext = reg.getExtension(extensionId) ?: throw IllegalArgumentException("Extension not found")
-        
+    private fun loadManagedSchemaProperties(ctx: Context, extensionId: String, ext: ParsedExtension): JSONObject {
+        val cleanId = extensionId.lowercase().trim()
+        cachedManagedSchemas[cleanId]?.let { return it }
+
         val manifest = JSONObject(ext.manifestJson)
         val storageObj = manifest.optJSONObject("storage")
         val schemaPath = storageObj?.optString("managed_schema")
         if (schemaPath.isNullOrBlank()) {
-            return managedFallbackResult(keys)
+            val empty = JSONObject()
+            cachedManagedSchemas[cleanId] = empty
+            return empty
         }
 
         val extensionDir = ExtensionDirectoryResolver.getExtensionDir(ctx, extensionId, ext.name)
         val schemaFile = ExtensionDirectoryResolver.findFileCaseInsensitive(extensionDir, schemaPath)
         if (schemaFile == null || !schemaFile.exists()) {
-            return managedFallbackResult(keys)
+            val empty = JSONObject()
+            cachedManagedSchemas[cleanId] = empty
+            return empty
         }
 
         try {
@@ -89,29 +101,46 @@ class StorageManager(
             throw SecurityException("SecurityError: Path traversal detected in managed schema path.")
         }
 
-        val schemaContent = schemaFile.readText(Charsets.UTF_8)
         val schemaJson = try {
-            JSONObject(schemaContent)
+            JSONObject(schemaFile.readText(Charsets.UTF_8))
         } catch (e: Exception) {
-            return managedFallbackResult(keys)
+            val empty = JSONObject()
+            cachedManagedSchemas[cleanId] = empty
+            return empty
         }
 
         if (schemaJson.optString("type") != "object") {
+            val empty = JSONObject()
+            cachedManagedSchemas[cleanId] = empty
+            return empty
+        }
+        val props = schemaJson.optJSONObject("properties") ?: JSONObject()
+        cachedManagedSchemas[cleanId] = props
+        return props
+    }
+
+    private fun getManagedStorage(extensionId: String, keys: Any?): JSONObject {
+        val ctx = context ?: throw IllegalArgumentException("MANAGED_STORAGE_UNAVAILABLE")
+        val reg = registry ?: throw IllegalArgumentException("MANAGED_STORAGE_UNAVAILABLE")
+        val ext = reg.getExtension(extensionId) ?: throw IllegalArgumentException("Extension not found")
+
+        val schemaProperties = loadManagedSchemaProperties(ctx, extensionId, ext)
+        if (schemaProperties.length() == 0) {
             return managedFallbackResult(keys)
         }
 
         val restrictionsManager = ctx.getSystemService(Context.RESTRICTIONS_SERVICE) as? android.content.RestrictionsManager
-        val restrictionsBundle = restrictionsManager?.applicationRestrictions
+        val restrictionsBundle = restrictionsManager?.applicationRestrictions ?: return managedFallbackResult(keys)
+        if (restrictionsBundle.isEmpty) {
+            return managedFallbackResult(keys)
+        }
 
-        val result = JSONObject()
-        if (restrictionsBundle != null && !restrictionsBundle.isEmpty) {
-            val schemaProperties = schemaJson.optJSONObject("properties") ?: JSONObject()
-            for (propKey in schemaProperties.keys()) {
-                if (restrictionsBundle.containsKey(propKey)) {
-                    val rawValue = restrictionsBundle.get(propKey)
-                    if (isKeyFiltered(propKey, keys)) {
-                        result.put(propKey, rawValue)
-                    }
+        val result = managedFallbackResult(keys)
+        for (propKey in schemaProperties.keys()) {
+            if (restrictionsBundle.containsKey(propKey)) {
+                val rawValue = restrictionsBundle.get(propKey)
+                if (isKeyFiltered(propKey, keys) && rawValue != null) {
+                    result.put(propKey, rawValue)
                 }
             }
         }

@@ -110,11 +110,46 @@ class ExtensionActionAdapter(
             useSecurityException = false
         )
 
+    private fun resolveIconPath(rawPath: Any?): String = when (rawPath) {
+        is String -> rawPath.trim()
+        is JSONObject -> {
+            val preferredSizes = listOf("16", "19", "24", "32", "38", "48", "64", "128")
+            preferredSizes.firstNotNullOfOrNull { sizeKey ->
+                rawPath.opt(sizeKey)
+                    ?.takeIf { it != JSONObject.NULL }
+                    ?.toString()
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+            } ?: rawPath.keys().asSequence().firstNotNullOfOrNull { key ->
+                rawPath.opt(key)
+                    ?.takeIf { it != JSONObject.NULL }
+                    ?.toString()
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+            }.orEmpty()
+        }
+        else -> ""
+    }
+
     private fun validateResourcePath(context: Context, ext: ParsedExtension, path: String): String {
-        if (path.startsWith("file://") || path.contains("..")) {
+        val trimmed = path.trim()
+        if (trimmed.startsWith("file://", ignoreCase = true) || trimmed.contains("..") || trimmed.contains('\\')) {
             throw IllegalArgumentException("SecurityError: Unsafe path or file:// schema is forbidden")
         }
-        val cleanPath = path.removePrefix("/").removePrefix("./")
+        val strippedOrigin = when {
+            trimmed.startsWith("chrome-extension://${ext.id}/", ignoreCase = true) ->
+                trimmed.substring("chrome-extension://${ext.id}/".length)
+            trimmed.startsWith("swift-extension://${ext.id}/", ignoreCase = true) ->
+                trimmed.substring("swift-extension://${ext.id}/".length)
+            else -> trimmed
+        }
+        var cleanPath = strippedOrigin.substringBefore('#').substringBefore('?').trim()
+        while (cleanPath.startsWith("/") || cleanPath.startsWith("./")) {
+            cleanPath = when {
+                cleanPath.startsWith("/") -> cleanPath.removePrefix("/")
+                else -> cleanPath.removePrefix("./")
+            }
+        }
         if (!PathSanitizer.isSafeRelativePath(cleanPath)) {
             throw IllegalArgumentException("SecurityError: Path traversal or unsafe path detected")
         }
@@ -283,7 +318,7 @@ class ExtensionActionAdapter(
     fun setIcon(sender: ExtensionSender, details: JSONObject, context: Context? = this.context): JSONObject {
         val ext = validate(sender)
         val tabId = if (details.has("tabId") && details.optString("tabId").isNotBlank()) details.optString("tabId") else null
-        var path = details.optString("path", details.optJSONObject("path")?.optString("16") ?: "")
+        var path = resolveIconPath(details.opt("path"))
         if (details.has("imageData") || details.has("imageDataMap")) {
             val rawImageData = details.opt("imageData") ?: details.opt("imageDataMap")
             val storedIcon = persistRenderedImageDataIcon(context ?: this.context, ext.id, rawImageData)

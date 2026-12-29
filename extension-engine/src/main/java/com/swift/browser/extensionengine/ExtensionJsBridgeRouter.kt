@@ -405,6 +405,7 @@ class ExtensionJsBridgeRouter(
                 val noReceiverCount = java.util.concurrent.atomic.AtomicInteger(0)
                 val responseListener = object : MessageListener {
                     override fun canReceiveTabMessage(targetTabId: String): Boolean = false
+                    override fun canReceiveRuntimeMessage(targetExtensionId: String, sender: ExtensionSender): Boolean = false
                     override fun onMessageReceived(
                         extensionId: String,
                         senderTabId: String?,

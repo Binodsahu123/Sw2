@@ -178,7 +178,12 @@ class ExtensionEngineImpl(
             contentScriptManager = contentScriptManager,
             scriptInjector = scriptInjector,
             cssInjector = cssInjector,
-            worldAwareScriptExecutor = worldAwareScriptExecutor
+            worldAwareScriptExecutor = worldAwareScriptExecutor,
+            permissionManager = permissionManager,
+            tabUrlResolver = { rawId ->
+                val uuid = TabIdMapper.getUuidFromString(rawId).ifBlank { rawId }
+                tabEngineApi.getTab(uuid)?.url
+            }
         )
     }
 

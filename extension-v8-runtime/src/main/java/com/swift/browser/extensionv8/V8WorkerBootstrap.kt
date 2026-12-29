@@ -11,10 +11,12 @@ object V8WorkerBootstrap {
     fun buildDefaultBootstrapScript(
         extensionId: String,
         manifestJson: String = "{}",
-        messagesJson: String = "{}"
+        messagesJson: String = "{}",
+        grantedPermissionsJson: String? = null
     ): String {
             val manifestLiteral = JSONObject.quote(if (manifestJson.isBlank()) "{}" else manifestJson)
             val messagesLiteral = JSONObject.quote(if (messagesJson.isBlank()) "{}" else messagesJson)
+            val grantedPermsLiteral = if (grantedPermissionsJson == null) "null" else JSONObject.quote(grantedPermissionsJson)
             return """
                 (function(global) {
                     global.self = global;
@@ -742,8 +744,117 @@ object V8WorkerBootstrap {
                     // 9. Chrome / Browser API surface
                     var extId = '${extensionId}';
                     var __manifestJson = ${manifestLiteral};
+                    var __grantedPermsRaw = ${grantedPermsLiteral};
+                    var __hasDnrPermission = (function() {
+                        var dnrNames = {
+                            declarativeNetRequest: true,
+                            declarativeNetRequestWithHostAccess: true,
+                            declarativeNetRequestFeedback: true
+                        };
+                        try {
+                            if (typeof __grantedPermsRaw === 'string') {
+                                var gp = JSON.parse(__grantedPermsRaw || '[]');
+                                if (Array.isArray(gp)) {
+                                    for (var gi = 0; gi < gp.length; gi++) {
+                                        if (dnrNames[gp[gi]]) return true;
+                                    }
+                                    return false;
+                                }
+                            }
+                            var mf = JSON.parse(__manifestJson || '{}') || {};
+                            if (Array.isArray(mf.permissions)) {
+                                for (var mi = 0; mi < mf.permissions.length; mi++) {
+                                    if (dnrNames[mf.permissions[mi]]) return true;
+                                }
+                                return false;
+                            }
+                            if (Array.isArray(mf.optional_permissions)) {
+                                return false;
+                            }
+                        } catch (_) {}
+                        return true;
+                    })();
                     var __i18nMessages = {};
                     try { __i18nMessages = JSON.parse(${messagesLiteral} || '{}') || {}; } catch (_) { __i18nMessages = {}; }
+                    var __dnrApiObj = {
+                        DYNAMIC_RULESET_ID: '_dynamic',
+                        SESSION_RULESET_ID: '_session',
+                        GUARANTEED_MINIMUM_STATIC_RULES: 30000,
+                        MAX_NUMBER_OF_DYNAMIC_RULES: 5000,
+                        MAX_NUMBER_OF_SESSION_RULES: 5000,
+                        MAX_NUMBER_OF_DYNAMIC_AND_SESSION_RULES: 5000,
+                        MAX_NUMBER_OF_REGEX_RULES: 1000,
+                        MAX_NUMBER_OF_ENABLED_STATIC_RULESETS: 50,
+                        MAX_NUMBER_OF_STATIC_RULESETS: 100,
+                        RuleActionType: {
+                            BLOCK: 'block',
+                            REDIRECT: 'redirect',
+                            ALLOW: 'allow',
+                            UPGRADE_SCHEME: 'upgradeScheme',
+                            MODIFY_HEADERS: 'modifyHeaders',
+                            ALLOW_ALL_REQUESTS: 'allowAllRequests'
+                        },
+                        ResourceType: {
+                            MAIN_FRAME: 'main_frame',
+                            SUB_FRAME: 'sub_frame',
+                            STYLESHEET: 'stylesheet',
+                            SCRIPT: 'script',
+                            IMAGE: 'image',
+                            FONT: 'font',
+                            OBJECT: 'object',
+                            XMLHTTPREQUEST: 'xmlhttprequest',
+                            PING: 'ping',
+                            CSP_REPORT: 'csp_report',
+                            MEDIA: 'media',
+                            WEBSOCKET: 'websocket',
+                            WEBTRANSPORT: 'webtransport',
+                            WEBBUNDLE: 'webbundle',
+                            OTHER: 'other'
+                        },
+                        DomainType: {
+                            FIRST_PARTY: 'firstParty',
+                            THIRD_PARTY: 'thirdParty'
+                        },
+                        HeaderOperation: {
+                            APPEND: 'append',
+                            SET: 'set',
+                            REMOVE: 'remove'
+                        },
+                        RequestMethod: {
+                            CONNECT: 'connect',
+                            DELETE: 'delete',
+                            GET: 'get',
+                            HEAD: 'head',
+                            OPTIONS: 'options',
+                            OTHER: 'other',
+                            PATCH: 'patch',
+                            POST: 'post',
+                            PUT: 'put'
+                        },
+                        updateDynamicRules: function(options, cb) { return __callHost('declarativeNetRequest.updateDynamicRules', [options || {}], cb); },
+                        getDynamicRules: function(options, cb) {
+                            if (typeof options === 'function') { cb = options; options = {}; }
+                            return __callHost('declarativeNetRequest.getDynamicRules', [options || {}], cb);
+                        },
+                        updateSessionRules: function(options, cb) { return __callHost('declarativeNetRequest.updateSessionRules', [options || {}], cb); },
+                        getSessionRules: function(options, cb) {
+                            if (typeof options === 'function') { cb = options; options = {}; }
+                            return __callHost('declarativeNetRequest.getSessionRules', [options || {}], cb);
+                        },
+                        getMatchedRules: function(filter, cb) {
+                            if (typeof filter === 'function') { cb = filter; filter = {}; }
+                            return __callHost('declarativeNetRequest.getMatchedRules', [filter || {}], cb);
+                        },
+                        isRegexSupported: function(details, cb) { return __callHost('declarativeNetRequest.isRegexSupported', [details || {}], cb); },
+                        setExtensionActionOptions: function(details, cb) { return __callHost('declarativeNetRequest.setExtensionActionOptions', [details || {}], cb); },
+                        getEnabledRulesets: function(cb) { return __callHost('declarativeNetRequest.getEnabledRulesets', [], cb); },
+                        updateEnabledRulesets: function(options, cb) { return __callHost('declarativeNetRequest.updateEnabledRulesets', [options || {}], cb); },
+                        updateStaticRules: function(options, cb) { return __callHost('declarativeNetRequest.updateStaticRules', [options || {}], cb); },
+                        getDisabledRuleIds: function(options, cb) { return __callHost('declarativeNetRequest.getDisabledRuleIds', [options || {}], cb); },
+                        getAvailableStaticRuleCount: function(cb) { return __callHost('declarativeNetRequest.getAvailableStaticRuleCount', [], cb); },
+                        testMatchOutcome: function(options, cb) { return __callHost('declarativeNetRequest.testMatchOutcome', [options || {}], cb); },
+                        onRuleMatchedDebug: __createEvent('declarativeNetRequest.onRuleMatchedDebug')
+                    };
                     global.chrome = {
                         runtime: {
                             id: extId,
@@ -1122,7 +1233,26 @@ object V8WorkerBootstrap {
                         },
                         permissions: {
                             contains: function(permissions, cb) { return __callHost('permissions.contains', [permissions], cb); },
-                            request: function(permissions, cb) { return __callHost('permissions.request', [permissions], cb); },
+                            request: function(permissions, cb) {
+                                var pList = (permissions && Array.isArray(permissions.permissions)) ? permissions.permissions : [];
+                                var requestsDnr = pList.some(function(p) {
+                                    return p === 'declarativeNetRequest' || p === 'declarativeNetRequestWithHostAccess' || p === 'declarativeNetRequestFeedback';
+                                });
+                                if (typeof cb === 'function') {
+                                    return __callHost('permissions.request', [permissions], function(granted) {
+                                        if (granted && requestsDnr && global.chrome && !global.chrome.declarativeNetRequest) {
+                                            global.chrome.declarativeNetRequest = __dnrApiObj;
+                                        }
+                                        cb(granted);
+                                    });
+                                }
+                                return __callHost('permissions.request', [permissions]).then(function(granted) {
+                                    if (granted && requestsDnr && global.chrome && !global.chrome.declarativeNetRequest) {
+                                        global.chrome.declarativeNetRequest = __dnrApiObj;
+                                    }
+                                    return granted;
+                                });
+                            },
                             remove: function(permissions, cb) { return __callHost('permissions.remove', [permissions], cb); },
                             getAll: function(cb) { return __callHost('permissions.getAll', [], cb); },
                             onAdded: __createEvent('permissions.onAdded'),
@@ -1236,85 +1366,6 @@ object V8WorkerBootstrap {
                                 return __callHost('sessions.getRecentlyClosed', [filter || {}], cb);
                             },
                             onChanged: __createEvent('sessions.onChanged')
-                        },
-                        declarativeNetRequest: {
-                            DYNAMIC_RULESET_ID: '_dynamic',
-                            SESSION_RULESET_ID: '_session',
-                            GUARANTEED_MINIMUM_STATIC_RULES: 30000,
-                            MAX_NUMBER_OF_DYNAMIC_RULES: 5000,
-                            MAX_NUMBER_OF_SESSION_RULES: 5000,
-                            MAX_NUMBER_OF_DYNAMIC_AND_SESSION_RULES: 5000,
-                            MAX_NUMBER_OF_REGEX_RULES: 1000,
-                            MAX_NUMBER_OF_ENABLED_STATIC_RULESETS: 50,
-                            MAX_NUMBER_OF_STATIC_RULESETS: 100,
-                            RuleActionType: {
-                                BLOCK: 'block',
-                                REDIRECT: 'redirect',
-                                ALLOW: 'allow',
-                                UPGRADE_SCHEME: 'upgradeScheme',
-                                MODIFY_HEADERS: 'modifyHeaders',
-                                ALLOW_ALL_REQUESTS: 'allowAllRequests'
-                            },
-                            ResourceType: {
-                                MAIN_FRAME: 'main_frame',
-                                SUB_FRAME: 'sub_frame',
-                                STYLESHEET: 'stylesheet',
-                                SCRIPT: 'script',
-                                IMAGE: 'image',
-                                FONT: 'font',
-                                OBJECT: 'object',
-                                XMLHTTPREQUEST: 'xmlhttprequest',
-                                PING: 'ping',
-                                CSP_REPORT: 'csp_report',
-                                MEDIA: 'media',
-                                WEBSOCKET: 'websocket',
-                                WEBTRANSPORT: 'webtransport',
-                                WEBBUNDLE: 'webbundle',
-                                OTHER: 'other'
-                            },
-                            DomainType: {
-                                FIRST_PARTY: 'firstParty',
-                                THIRD_PARTY: 'thirdParty'
-                            },
-                            HeaderOperation: {
-                                APPEND: 'append',
-                                SET: 'set',
-                                REMOVE: 'remove'
-                            },
-                            RequestMethod: {
-                                CONNECT: 'connect',
-                                DELETE: 'delete',
-                                GET: 'get',
-                                HEAD: 'head',
-                                OPTIONS: 'options',
-                                OTHER: 'other',
-                                PATCH: 'patch',
-                                POST: 'post',
-                                PUT: 'put'
-                            },
-                            updateDynamicRules: function(options, cb) { return __callHost('declarativeNetRequest.updateDynamicRules', [options || {}], cb); },
-                            getDynamicRules: function(options, cb) {
-                                if (typeof options === 'function') { cb = options; options = {}; }
-                                return __callHost('declarativeNetRequest.getDynamicRules', [options || {}], cb);
-                            },
-                            updateSessionRules: function(options, cb) { return __callHost('declarativeNetRequest.updateSessionRules', [options || {}], cb); },
-                            getSessionRules: function(options, cb) {
-                                if (typeof options === 'function') { cb = options; options = {}; }
-                                return __callHost('declarativeNetRequest.getSessionRules', [options || {}], cb);
-                            },
-                            getMatchedRules: function(filter, cb) {
-                                if (typeof filter === 'function') { cb = filter; filter = {}; }
-                                return __callHost('declarativeNetRequest.getMatchedRules', [filter || {}], cb);
-                            },
-                            isRegexSupported: function(details, cb) { return __callHost('declarativeNetRequest.isRegexSupported', [details || {}], cb); },
-                            setExtensionActionOptions: function(details, cb) { return __callHost('declarativeNetRequest.setExtensionActionOptions', [details || {}], cb); },
-                            getEnabledRulesets: function(cb) { return __callHost('declarativeNetRequest.getEnabledRulesets', [], cb); },
-                            updateEnabledRulesets: function(options, cb) { return __callHost('declarativeNetRequest.updateEnabledRulesets', [options || {}], cb); },
-                            updateStaticRules: function(options, cb) { return __callHost('declarativeNetRequest.updateStaticRules', [options || {}], cb); },
-                            getDisabledRuleIds: function(options, cb) { return __callHost('declarativeNetRequest.getDisabledRuleIds', [options || {}], cb); },
-                            getAvailableStaticRuleCount: function(cb) { return __callHost('declarativeNetRequest.getAvailableStaticRuleCount', [], cb); },
-                            testMatchOutcome: function(options, cb) { return __callHost('declarativeNetRequest.testMatchOutcome', [options || {}], cb); },
-                            onRuleMatchedDebug: __createEvent('declarativeNetRequest.onRuleMatchedDebug')
                         },
                         i18n: {
                             getUILanguage: function() { return 'en-US'; },
@@ -1958,6 +2009,9 @@ object V8WorkerBootstrap {
                         }
                     };
                     global.browser = global.chrome;
+                    if (__hasDnrPermission) {
+                        global.chrome.declarativeNetRequest = __dnrApiObj;
+                    }
 
                     // Web-platform primitives commonly used by MV3 service-worker extensions.
                     function __toUint8(input) {
@@ -6085,6 +6139,9 @@ object V8WorkerBootstrap {
                             }
                         });
                         global.browser = global.chrome;
+                    if (__hasDnrPermission) {
+                        global.chrome.declarativeNetRequest = __dnrApiObj;
+                    }
                     }
 
                     // 10. importScripts implementation

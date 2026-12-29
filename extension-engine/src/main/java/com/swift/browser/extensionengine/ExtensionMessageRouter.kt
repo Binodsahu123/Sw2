@@ -17,6 +17,12 @@ class ExtensionMessageRouter(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingMessages = ConcurrentHashMap<String, PendingMessage>()
+    private val timeoutRunnables = ConcurrentHashMap<String, Runnable>()
+
+    private fun removePendingAndCancelTimer(key: String): PendingMessage? {
+        timeoutRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
+        return pendingMessages.remove(key)
+    }
 
     // For keeping track of active port states
     private val portStates = ConcurrentHashMap<String, PortState>()
@@ -141,6 +147,17 @@ class ExtensionMessageRouter(
         // Track pending message for asynchronous response lifecycle. MV2 response messages
         // acquire a browser-side keepalive so an event page cannot unload before the reply.
         if (expectsResponse && callbackId != null) {
+            val isSameSwContext = sender.contextType == ExtensionContextType.SERVICE_WORKER &&
+                sender.extensionId.equals(cleanTarget, ignoreCase = true)
+            val canWakeSw = ext.isServiceWorker && !isSameSwContext
+            val canWakeMv2 = ext.manifestVersion == 2 &&
+                sender.contextType != ExtensionContextType.BACKGROUND &&
+                mv2BackgroundManager != null
+            if (!canWakeSw && !canWakeMv2 && !messageBus.hasAnyRuntimeTarget(cleanTarget, sender)) {
+                onResponse(null, "Could not establish connection. Receiving end does not exist.")
+                return
+            }
+
             val key = "${cleanTarget}_${targetGen}_$callbackId"
             val mv2Keepalive = if (ext.manifestVersion == 2 && targetTabId == null) {
                 mv2BackgroundManager?.acquireKeepalive(
@@ -162,13 +179,16 @@ class ExtensionMessageRouter(
             )
             pendingMessages[key] = pending
 
-            mainHandler.postDelayed({
+            val timeoutTask = Runnable {
+                timeoutRunnables.remove(key)
                 val expired = pendingMessages.remove(key)
                 if (expired != null) {
                     expired.onCompleted?.invoke()
                     expired.onResponse(null, MessagingError.MESSAGE_TIMEOUT)
                 }
-            }, msg.deadline - msg.createdAt)
+            }
+            timeoutRunnables[key] = timeoutTask
+            mainHandler.postDelayed(timeoutTask, msg.deadline - msg.createdAt)
         }
 
         // Target Context Resolution (Section 7, 8, 9, 10)
@@ -215,7 +235,7 @@ class ExtensionMessageRouter(
             return
         }
         val key = "${extensionId}_${generationId}_${callbackId}"
-        val pending = pendingMessages.remove(key)
+        val pending = removePendingAndCancelTimer(key)
         if (pending != null) {
             pending.onCompleted?.invoke()
             pending.onResponse(null, error)
@@ -231,9 +251,9 @@ class ExtensionMessageRouter(
                 it.key.endsWith("_$callbackId") || it.value.callbackId == callbackId
             }
             if (entry != null && entry.value.extensionId.equals(extensionId, ignoreCase = true)) {
-                pendingMessages.remove(entry.key)
-                entry.value.onCompleted?.invoke()
-                entry.value.onResponse(null, "Could not establish connection. Receiving end does not exist.")
+                val removed = removePendingAndCancelTimer(entry.key) ?: return@postDelayed
+                removed.onCompleted?.invoke()
+                removed.onResponse(null, "Could not establish connection. Receiving end does not exist.")
             }
         }, delayMs.coerceAtLeast(1L))
     }
@@ -241,14 +261,13 @@ class ExtensionMessageRouter(
     fun handleSendResponse(extensionId: String, targetCallbackId: String, responseData: Any) {
         val gen = registry.getExtensionGeneration(extensionId).toString()
         val key = "${extensionId}_${gen}_$targetCallbackId"
-        var pending = pendingMessages.remove(key)
+        var pending = removePendingAndCancelTimer(key)
         if (pending == null) {
             val entry = pendingMessages.entries.firstOrNull { 
                 it.key.endsWith("_$targetCallbackId") || it.value.callbackId == targetCallbackId 
             }
             if (entry != null) {
-                pendingMessages.remove(entry.key)
-                pending = entry.value
+                pending = removePendingAndCancelTimer(entry.key) ?: entry.value
             }
         }
         if (pending != null) {
@@ -280,7 +299,7 @@ class ExtensionMessageRouter(
      */
     fun cleanupPrivateSession(privateSessionId: String) {
         val keysToRemove = pendingMessages.filter { it.value.runtimeGenerationId == privateSessionId }.keys
-        keysToRemove.forEach { pendingMessages.remove(it) }
+        keysToRemove.forEach { removePendingAndCancelTimer(it) }
 
         val activePorts = portManager.registry.getAllActive()
         activePorts.forEach { port ->

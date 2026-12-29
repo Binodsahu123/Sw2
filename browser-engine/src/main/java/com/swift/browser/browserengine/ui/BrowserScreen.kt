@@ -2354,11 +2354,13 @@ fun BrowserScreen(
                                             viewModel.tabEngine.switchTab(tabId)
                                         },
                                         onTabClose = { tabId ->
-                                            viewModel.tabEngine.closeTab(tabId)
+                                            viewModel.closeTab(tabId)
                                         },
                                         onNewTab = {
                                             val nTab = viewModel.tabEngine.createTab("swift://newtab", "New Tab", false, activeTab.groupId)
                                             viewModel.tabEngine.switchTab(nTab.id)
+                                            extensionApi.notifyTabCreated(nTab.id, "swift://newtab")
+                                            extensionApi.notifyTabActivated(nTab.id)
                                         },
                                         onOpenTabSwitcher = {
                                             isTabSwitcherOpen = true
@@ -2451,7 +2453,9 @@ fun BrowserScreen(
                 },
                 onTabClosed = { tabId -> viewModel.closeTab(tabId) },
                 onNewTab = { isIncognito ->
-                    viewModel.tabEngine.createTab("swift://newtab", if (isIncognito) "Incognito Tab" else "New Tab", isIncognito = isIncognito)
+                    val created = viewModel.tabEngine.createTab("swift://newtab", if (isIncognito) "Incognito Tab" else "New Tab", isIncognito = isIncognito)
+                    extensionApi.notifyTabCreated(created.id, "swift://newtab")
+                    extensionApi.notifyTabActivated(created.id)
                     isTabSwitcherOpen = false
                 },
                 onCloseSwitcher = { isTabSwitcherOpen = false },

@@ -749,11 +749,6 @@ class V8ServiceWorkerBackend(
                         manifestJson = parsedExtension.manifestJson,
                         messagesJson = messagesJson
                     )
-                    val workerBootstrap = V8WorkerBootstrap.buildDefaultBootstrapScript(
-                        extensionId = extensionId,
-                        manifestJson = localizedManifestJson,
-                        messagesJson = messagesJson
-                    )
                     val extensionRootPath = extDir.canonicalPath
                     val (effectivePerms, effectiveHosts, accessFlags) = resolveEffectivePolicy(parsedExtension, isPrivate)
                     val permissionsJson = JSONArray(effectivePerms).toString()
@@ -764,6 +759,12 @@ class V8ServiceWorkerBackend(
                     val blockedPermsJson = JSONArray(
                         permissionAdapter?.getBlockedApiPermissions(extensionId, isPrivate).orEmpty()
                     ).toString()
+                    val workerBootstrap = V8WorkerBootstrap.buildDefaultBootstrapScript(
+                        extensionId = extensionId,
+                        manifestJson = localizedManifestJson,
+                        messagesJson = messagesJson,
+                        grantedPermissionsJson = permissionsJson
+                    )
                     remote.configureExtensionPolicy(
                         extensionId = extensionId,
                         permissionsJson = permissionsJson,
@@ -873,11 +874,6 @@ class V8ServiceWorkerBackend(
                 manifestJson = parsedExtension.manifestJson,
                 messagesJson = messagesJson
             )
-            val workerBootstrap = V8WorkerBootstrap.buildDefaultBootstrapScript(
-                extensionId = extensionId,
-                manifestJson = localizedManifestJson,
-                messagesJson = messagesJson
-            )
 
             Log.i(TAG, "V8_WORKER_START: Launching V8 isolate for extension $extensionId (gen=$generationId)")
             val extensionRootPath = extDir.canonicalPath
@@ -890,6 +886,12 @@ class V8ServiceWorkerBackend(
             val blockedPermsJson = JSONArray(
                 permissionAdapter?.getBlockedApiPermissions(extensionId, isPrivate).orEmpty()
             ).toString()
+            val workerBootstrap = V8WorkerBootstrap.buildDefaultBootstrapScript(
+                extensionId = extensionId,
+                manifestJson = localizedManifestJson,
+                messagesJson = messagesJson,
+                grantedPermissionsJson = permissionsJson
+            )
             V8NativeBridge.configureExtensionPolicy(
                 extensionId = extensionId,
                 permissionsJson = permissionsJson,
@@ -2804,6 +2806,16 @@ class V8ServiceWorkerBackend(
     }
 
     override fun canReceiveTabMessage(targetTabId: String): Boolean = false
+
+    override fun canReceiveRuntimeMessage(targetExtensionId: String, sender: ExtensionSender): Boolean {
+        val cleanTarget = targetExtensionId.lowercase().trim()
+        if (sender.contextType == ExtensionContextType.SERVICE_WORKER &&
+            sender.extensionId.lowercase().trim() == cleanTarget
+        ) {
+            return false
+        }
+        return extensionRegistry?.getExtension(cleanTarget)?.isServiceWorker == true
+    }
 
     private fun inferLocalMimeType(path: String): String {
         return when (path.substringAfterLast('.', "").lowercase()) {

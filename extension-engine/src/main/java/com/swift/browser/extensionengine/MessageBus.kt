@@ -10,6 +10,7 @@ interface MessageListener {
         onMessageReceived(targetExtId, sender.tabId, message, callbackId, targetTabId)
     }
     fun canReceiveTabMessage(targetTabId: String): Boolean = true
+    fun canReceiveRuntimeMessage(targetExtensionId: String, sender: ExtensionSender): Boolean = true
     fun onResponseReceived(extensionId: String, callbackId: String, response: Any)
 }
 
@@ -105,6 +106,9 @@ class MessageBus {
 
     fun hasAnyTargetForTab(targetTabId: String): Boolean =
         listeners.any { runCatching { it.canReceiveTabMessage(targetTabId) }.getOrDefault(true) }
+
+    fun hasAnyRuntimeTarget(targetExtensionId: String, sender: ExtensionSender): Boolean =
+        listeners.any { runCatching { it.canReceiveRuntimeMessage(targetExtensionId, sender) }.getOrDefault(true) }
 
     fun broadcastResponse(extensionId: String, callbackId: String, response: Any) {
         listeners.forEach { listener ->

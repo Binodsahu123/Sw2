@@ -1127,6 +1127,20 @@ class RuntimeBridge(
         return ownExtensionId == null && tabId != null && tabId == targetTabId && webView != null
     }
 
+    override fun canReceiveRuntimeMessage(targetExtensionId: String, sender: ExtensionSender): Boolean {
+        val own = ownExtensionId?.lowercase()?.trim() ?: return false
+        val cleanTarget = targetExtensionId.lowercase().trim()
+        if (own != cleanTarget || webView == null) return false
+        val ownSender = buildSender(own)
+        if (sender.contextType == ExtensionContextType.SERVICE_WORKER &&
+            ownSender.contextType == ExtensionContextType.SERVICE_WORKER &&
+            sender.extensionId.lowercase().trim() == own
+        ) {
+            return false
+        }
+        return true
+    }
+
     override fun onStructuredMessageReceived(
         sender: ExtensionSender,
         message: JSONObject,

@@ -83,6 +83,13 @@ class V8RuntimeTest {
         val defaults = V8RuntimeConfig()
         assertEquals(60_000L, defaults.hostCallTimeoutMs)
         assertEquals(60_000L, defaults.eventKeepaliveTimeoutMs)
+        val optionalDnrOnlyScript = V8Worker.buildDefaultBootstrapScript(
+            "test_optional_dnr_ext",
+            "{\"version\":\"1.0.0\",\"permissions\":[\"storage\"],\"optional_permissions\":[\"declarativeNetRequest\"]}",
+            "{}",
+            "[\"storage\"]"
+        )
+        assertTrue("Optional DNR gate must embed __hasDnrPermission check", optionalDnrOnlyScript.contains("var __hasDnrPermission"))
         assertTrue("V8BuildContract must declare all 4 ABIs", V8BuildContract.SUPPORTED_ABIS.containsAll(listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")))
     }
 
