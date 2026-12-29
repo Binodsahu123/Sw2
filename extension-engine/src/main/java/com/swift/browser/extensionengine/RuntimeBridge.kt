@@ -115,18 +115,18 @@ class RuntimeBridge(
     val registerOnMessageBus: Boolean = true
 ) : MessageListener, PortConnectionListener {
 
+    internal sealed interface PrivilegedFetchDecision {
+        data object Allow : PrivilegedFetchDecision
+        data object FallbackToNativeFetch : PrivilegedFetchDecision
+        data class Deny(val reason: String) : PrivilegedFetchDecision
+    }
+
     companion object {
         private const val MAX_FETCH_RESPONSE_BYTES = 32 * 1024 * 1024 // 32 MB safety cap
         private const val API_BRIDGE_TIMEOUT_MS = 35_000L
         private val activeExtensionContexts = ConcurrentHashMap<String, WeakReference<RuntimeBridge>>()
 
         internal const val CORS_FALLBACK_KEY = "__orionFallbackToNativeFetch"
-
-        internal sealed interface PrivilegedFetchDecision {
-            data object Allow : PrivilegedFetchDecision
-            data object FallbackToNativeFetch : PrivilegedFetchDecision
-            data class Deny(val reason: String) : PrivilegedFetchDecision
-        }
 
         internal fun evaluatePrivilegedFetchAccess(
             isPrivilegedContext: Boolean,
