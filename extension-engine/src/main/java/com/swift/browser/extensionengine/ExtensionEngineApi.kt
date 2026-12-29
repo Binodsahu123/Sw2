@@ -223,8 +223,20 @@ class ExtensionEngineApi private constructor(private val context: Context) {
             ?: extensionManager.engine.registry.getExtension(extensionId) ?: return
 
         val resolvedTabId = tabId ?: getActiveTabId()
+        val activeTab = if (!resolvedTabId.isNullOrBlank()) {
+            runCatching {
+                (extensionManager.engine as? ExtensionEngineImpl)?.tabEngineApi?.getTab(resolvedTabId)
+            }.getOrNull()
+        } else null
         val surface = ExtensionSurfaceResolver.resolveSidePanelSurface(context, ext, resolvedTabId)
         if (surface.surfaceType == ExtensionSurfaceType.SIDE_PANEL) {
+            if (!resolvedTabId.isNullOrBlank()) {
+                (extensionManager.engine as? ExtensionEngineImpl)?.grantActiveTabAccess(
+                    extensionId,
+                    resolvedTabId,
+                    activeTab?.url
+                )
+            }
             _uiState.update {
                 it.copy(
                     selectedExtension = ext,

@@ -2091,6 +2091,10 @@ class ExtensionEngineImpl(
                                     reject(new Error(errMsg));
                                     return;
                                 }
+                                if (res && res.__orionFallbackToNativeFetch === true) {
+                                    reject(new Error("CORS_HOST_PERMISSION_DENIED"));
+                                    return;
+                                }
                                 try {
                                     const b64 = (res && res.bodyBase64) ? res.bodyBase64 : "";
                                     let bytes = new Uint8Array(0);

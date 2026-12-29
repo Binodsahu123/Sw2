@@ -251,4 +251,72 @@ class Cluster119RootCauseFixesTest {
         assertTrue(script.contains("dispatchRes === \"NO_LISTENER\""))
         assertTrue(script.contains("pendingAsyncPromises"))
     }
+
+    @Test
+    fun privilegedFetchDecisionFallsBackCleanlyForSidePanelWithoutFalseError() {
+        assertEquals(
+            RuntimeBridge.PrivilegedFetchDecision.Deny("CORS_HOST_PERMISSION_DENIED"),
+            RuntimeBridge.evaluatePrivilegedFetchAccess(
+                isPrivilegedContext = false,
+                extensionExists = true,
+                explicitlyBlocked = false,
+                hasHostAccess = true
+            )
+        )
+        assertEquals(
+            RuntimeBridge.PrivilegedFetchDecision.Deny("CORS_HOST_PERMISSION_DENIED"),
+            RuntimeBridge.evaluatePrivilegedFetchAccess(
+                isPrivilegedContext = true,
+                extensionExists = true,
+                explicitlyBlocked = true,
+                hasHostAccess = false
+            )
+        )
+        assertEquals(
+            RuntimeBridge.PrivilegedFetchDecision.FallbackToNativeFetch,
+            RuntimeBridge.evaluatePrivilegedFetchAccess(
+                isPrivilegedContext = true,
+                extensionExists = true,
+                explicitlyBlocked = false,
+                hasHostAccess = false
+            )
+        )
+        assertEquals(
+            RuntimeBridge.PrivilegedFetchDecision.Allow,
+            RuntimeBridge.evaluatePrivilegedFetchAccess(
+                isPrivilegedContext = true,
+                extensionExists = true,
+                explicitlyBlocked = false,
+                hasHostAccess = true
+            )
+        )
+    }
+
+    @Test
+    fun sidePanelActiveTabGrantUnlocksHostPermissionForActiveTab() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val registry = ExtensionRegistryImpl()
+        val adapter = ExtensionPermissionAdapter(context).apply { setRegistry(registry) }
+        val extId = "fnmijgmnjpealnnadjpjilaanhhambeb"
+        registry.register(
+            ParsedExtension(
+                id = extId,
+                name = "Flow Automation",
+                version = "1.0.0",
+                description = "Test",
+                manifestVersion = 3,
+                permissions = listOf("activeTab", "sidePanel"),
+                hostPermissions = emptyList(),
+                backgroundScripts = emptyList(),
+                isServiceWorker = false,
+                contentScripts = emptyList(),
+                actionPopup = "",
+                optionsPage = ""
+            )
+        )
+        val tabUrl = "https://labs.google/fx/tools/flow"
+        assertFalse(adapter.hasHostPermission(extId, tabUrl, isPrivate = false, tabId = "tab-1"))
+        assertTrue(adapter.grantActiveTabAccess(extId, "tab-1", tabUrl))
+        assertTrue(adapter.hasHostPermission(extId, tabUrl, isPrivate = false, tabId = "tab-1"))
+    }
 }

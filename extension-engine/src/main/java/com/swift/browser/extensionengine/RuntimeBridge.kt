@@ -120,6 +120,27 @@ class RuntimeBridge(
         private const val API_BRIDGE_TIMEOUT_MS = 35_000L
         private val activeExtensionContexts = ConcurrentHashMap<String, WeakReference<RuntimeBridge>>()
 
+        internal const val CORS_FALLBACK_KEY = "__orionFallbackToNativeFetch"
+
+        internal sealed interface PrivilegedFetchDecision {
+            data object Allow : PrivilegedFetchDecision
+            data object FallbackToNativeFetch : PrivilegedFetchDecision
+            data class Deny(val reason: String) : PrivilegedFetchDecision
+        }
+
+        internal fun evaluatePrivilegedFetchAccess(
+            isPrivilegedContext: Boolean,
+            extensionExists: Boolean,
+            explicitlyBlocked: Boolean,
+            hasHostAccess: Boolean
+        ): PrivilegedFetchDecision {
+            if (!isPrivilegedContext) return PrivilegedFetchDecision.Deny("CORS_HOST_PERMISSION_DENIED")
+            if (!extensionExists) return PrivilegedFetchDecision.Deny("EXTENSION_NOT_FOUND")
+            if (explicitlyBlocked) return PrivilegedFetchDecision.Deny("CORS_HOST_PERMISSION_DENIED")
+            if (!hasHostAccess) return PrivilegedFetchDecision.FallbackToNativeFetch
+            return PrivilegedFetchDecision.Allow
+        }
+
         /** Snapshot live extension-page contexts for MV3 ServiceWorkerClients/runtime.getContexts. */
         fun activeContextSnapshots(extensionId: String): List<JSONObject> {
             val cleanId = extensionId.lowercase().trim()
@@ -1475,13 +1496,33 @@ class RuntimeBridge(
             ExtensionContextType.EXTENSION_PAGE,
             ExtensionContextType.OFFSCREEN_DOCUMENT
         )
-        if (!isPrivilegedContext) {
-            return null to "CORS_HOST_PERMISSION_DENIED"
-        }
 
-        val ext = registry.getExtension(extensionId) ?: return null to "EXTENSION_NOT_FOUND"
-        if (!permissionManager.hasHostPermission(extensionId, ext.hostPermissions, ext.permissions, rawUrl)) {
-            return null to "CORS_HOST_PERMISSION_DENIED"
+        val ext = registry.getExtension(extensionId)
+        val effectiveTabId = sender.tabId ?: tabId ?: delegate?.getActiveTabId()
+        val explicitlyBlocked = ext != null && permissionsAdapter.isHostExplicitlyBlocked(extensionId, rawUrl, isPrivate)
+        val hasHostAccess = ext != null && (
+            permissionsAdapter.hasHostPermission(
+                extensionId = extensionId,
+                url = rawUrl,
+                isPrivate = isPrivate,
+                tabId = effectiveTabId
+            ) || (!isPrivate && permissionManager.hasHostPermission(extensionId, ext.hostPermissions, ext.permissions, rawUrl))
+        )
+        when (
+            val decision = evaluatePrivilegedFetchAccess(
+                isPrivilegedContext = isPrivilegedContext,
+                extensionExists = ext != null,
+                explicitlyBlocked = explicitlyBlocked,
+                hasHostAccess = hasHostAccess
+            )
+        ) {
+            PrivilegedFetchDecision.Allow -> Unit
+            PrivilegedFetchDecision.FallbackToNativeFetch -> {
+                return JSONObject().put(CORS_FALLBACK_KEY, true) to null
+            }
+            is PrivilegedFetchDecision.Deny -> {
+                return null to decision.reason
+            }
         }
 
         val method = spec.optString("method", "GET").trim().uppercase().ifBlank { "GET" }
@@ -1628,29 +1669,32 @@ class RuntimeBridge(
         // response to a callback that no longer exists in the originating document.
         val pending = pendingBridgeRequests.remove(callbackId) ?: return
         pending.timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-        val apiCategory = when {
-            pending.apiName.startsWith("storage.") || pending.apiName.startsWith("cookies.") -> "STORAGE"
-            pending.apiName.startsWith("declarativeNetRequest.") || pending.apiName.startsWith("webRequest.") -> "NETWORK"
-            pending.apiName.startsWith("scripting.") -> "CONTENT_SCRIPT"
-            else -> "API"
-        }
-        ExtensionDebuggerEngine.instance.recordEvent(
-            ExtensionDiagnosticEvent(
-                extensionId = pending.extensionId,
-                extensionName = registry.getExtension(pending.extensionId)?.name ?: pending.extensionId,
-                context = pending.context,
-                tabId = pending.tabId?.toIntOrNull(),
-                frameId = pending.frameId,
-                documentId = pending.documentId,
-                apiOrEventName = pending.apiName,
-                category = apiCategory,
-                level = "INFO",
-                latencyMs = System.currentTimeMillis() - pending.createdAt,
-                success = true,
-                details = "requestId=$callbackId",
-                requestId = callbackId
+        val isCorsFallback = (result as? JSONObject)?.optBoolean(CORS_FALLBACK_KEY, false) == true
+        if (!isCorsFallback) {
+            val apiCategory = when {
+                pending.apiName.startsWith("storage.") || pending.apiName.startsWith("cookies.") -> "STORAGE"
+                pending.apiName.startsWith("declarativeNetRequest.") || pending.apiName.startsWith("webRequest.") -> "NETWORK"
+                pending.apiName.startsWith("scripting.") -> "CONTENT_SCRIPT"
+                else -> "API"
+            }
+            ExtensionDebuggerEngine.instance.recordEvent(
+                ExtensionDiagnosticEvent(
+                    extensionId = pending.extensionId,
+                    extensionName = registry.getExtension(pending.extensionId)?.name ?: pending.extensionId,
+                    context = pending.context,
+                    tabId = pending.tabId?.toIntOrNull(),
+                    frameId = pending.frameId,
+                    documentId = pending.documentId,
+                    apiOrEventName = pending.apiName,
+                    category = apiCategory,
+                    level = "INFO",
+                    latencyMs = System.currentTimeMillis() - pending.createdAt,
+                    success = true,
+                    details = "requestId=$callbackId",
+                    requestId = callbackId
+                )
             )
-        )
+        }
         val resStr = toJsonLiteral(result)
         mainHandler.post {
             try {
