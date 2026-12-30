@@ -1,10 +1,14 @@
 package com.swift.browser.extensionengine
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Looper
+import android.util.Base64
 import android.webkit.WebView
 import androidx.test.core.app.ApplicationProvider
 import com.swift.browser.extensionv8.V8WorkerBootstrap
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -409,5 +413,121 @@ class Cluster119RootCauseFixesTest {
             conflictRejected = true
         }
         assertTrue("Conflicting frameId + documentId must throw IllegalArgumentException", conflictRejected)
+    }
+
+    @Test
+    fun notificationsAdapterSupportsBasicImageListProgressAndUpdate() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val app = context.applicationContext as android.app.Application
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val registry = ExtensionRegistryImpl()
+        val extId = "majdfhpaihoncoakbjgbdhglocklcgno"
+        registry.register(
+            ParsedExtension(
+                id = extId,
+                name = "VeePN Notif Test",
+                version = "1.0.0",
+                description = "Test",
+                manifestVersion = 3,
+                permissions = listOf("notifications"),
+                hostPermissions = emptyList(),
+                backgroundScripts = listOf("bg.js"),
+                isServiceWorker = true,
+                contentScripts = emptyList()
+            ),
+            ExtensionState.INSTALLED_ENABLED
+        )
+        val bus = MessageBus()
+        val eventManager = EventManager(bus, context)
+        val permissionAdapter = ExtensionPermissionAdapter(context).apply { setRegistry(registry) }
+        val permissionManager = PermissionManager(context, permissionAdapter).apply { setRegistry(registry) }
+        val adapter = ExtensionNotificationsAdapter(context, permissionManager, registry, eventManager)
+        val sender = ExtensionSender(
+            extensionId = extId,
+            url = "chrome-extension://$extId/bg.js",
+            origin = "chrome-extension://$extId",
+            contextType = ExtensionContextType.SERVICE_WORKER
+        )
+
+        val pngBaos = java.io.ByteArrayOutputStream()
+        Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, pngBaos)
+        val dataUrl = "data:image/png;base64," + Base64.encodeToString(pngBaos.toByteArray(), Base64.NO_WRAP)
+
+        try {
+            runBlocking {
+                val basicNullType = adapter.create(
+                    sender,
+                    "notif_basic",
+                    JSONObject().put("type", JSONObject.NULL).put("title", "Connected").put("message", "VPN ready")
+                )
+                assertEquals("notif_basic", basicNullType.getString("notificationId"))
+
+                val listNotif = adapter.create(
+                    sender,
+                    "notif_list",
+                    JSONObject()
+                        .put("type", "list")
+                        .put("title", "Server List")
+                        .put("message", "")
+                        .put(
+                            "items",
+                            JSONArray()
+                                .put(JSONObject().put("title", "US").put("message", "Fast"))
+                                .put(JSONObject().put("title", "UK").put("message", "Online"))
+                        )
+                )
+                assertEquals("notif_list", listNotif.getString("notificationId"))
+
+                val imageNotif = adapter.create(
+                    sender,
+                    "notif_image",
+                    JSONObject()
+                        .put("type", "image")
+                        .put("title", "Banner")
+                        .put("message", "Offer available")
+                        .put("imageUrl", dataUrl)
+                )
+                assertEquals("notif_image", imageNotif.getString("notificationId"))
+
+                val progressNotif = adapter.create(
+                    sender,
+                    "notif_progress",
+                    JSONObject()
+                        .put("type", "progress")
+                        .put("title", "Connecting")
+                        .put("message", "Handshake")
+                        .put("progress", 40)
+                )
+                assertEquals("notif_progress", progressNotif.getString("notificationId"))
+
+                val updated = adapter.update(sender, "notif_progress", JSONObject().put("progress", 100))
+                assertTrue(updated.getBoolean("updated"))
+
+                val all = adapter.getAll(sender)
+                assertEquals(4, all.length())
+
+                val cleared = adapter.clear(sender, "notif_progress")
+                assertTrue(cleared.getBoolean("cleared"))
+                assertEquals(3, adapter.getAll(sender).length())
+            }
+
+            assertEquals("granted", adapter.getPermissionLevel(sender))
+
+            var unsupportedThrown = false
+            try {
+                runBlocking {
+                    adapter.create(
+                        sender,
+                        "notif_bad",
+                        JSONObject().put("type", "custom_invalid").put("title", "Bad").put("message", "Type")
+                    )
+                }
+            } catch (_: UnsupportedOperationException) {
+                unsupportedThrown = true
+            }
+            assertTrue("Non-Chrome template type must still throw UnsupportedOperationException", unsupportedThrown)
+        } finally {
+            adapter.clearAllForExtension(extId)
+        }
     }
 }

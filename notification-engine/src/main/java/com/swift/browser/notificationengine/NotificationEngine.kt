@@ -373,7 +373,14 @@ suspend fun showWebNotificationAndAwait(
     body: String,
     clickUrl: String,
     contextMode: NotificationBrowsingContext = NotificationBrowsingContext.NORMAL,
-    requireWebsitePermission: Boolean = true
+    requireWebsitePermission: Boolean = true,
+    subText: String? = null,
+    progress: Int? = null,
+    listItems: List<String> = emptyList(),
+    largeIcon: android.graphics.Bitmap? = null,
+    bigPicture: android.graphics.Bitmap? = null,
+    priorityOverride: Int? = null,
+    silent: Boolean = false
 ): Boolean = kotlinx.coroutines.withContext(Dispatchers.IO) {
     val repository = com.swift.browser.notificationengine.data.NotificationRepository(context)
     val historyManager = NotificationHistoryManager(context)
@@ -392,12 +399,21 @@ suspend fun showWebNotificationAndAwait(
 
     NotificationChannelManager.createNotificationChannels(context)
     val sub = repository.getSubscription(websiteUrl)
-    val channelId = NotificationChannelManager.getChannelId(
-        priority = sub?.priority ?: 1,
-        soundEnabled = sub?.soundEnabled ?: true,
-        vibrationEnabled = sub?.vibrationEnabled ?: true,
-        isMuted = sub?.isMuted ?: false
-    )
+    val channelId = if (priorityOverride != null || silent) {
+        when {
+            silent -> NotificationChannelManager.getChannelId(0, soundEnabled = false, vibrationEnabled = false, isMuted = true)
+            (priorityOverride ?: 0) >= 1 -> NotificationChannelManager.getChannelId(2, soundEnabled = true, vibrationEnabled = true, isMuted = false)
+            (priorityOverride ?: 0) <= -1 -> NotificationChannelManager.getChannelId(-1, soundEnabled = false, vibrationEnabled = false, isMuted = true)
+            else -> NotificationChannelManager.getChannelId(1, soundEnabled = true, vibrationEnabled = true, isMuted = false)
+        }
+    } else {
+        NotificationChannelManager.getChannelId(
+            priority = sub?.priority ?: 1,
+            soundEnabled = sub?.soundEnabled ?: true,
+            vibrationEnabled = sub?.vibrationEnabled ?: true,
+            isMuted = sub?.isMuted ?: false
+        )
+    }
 
     val intent = Intent(Intent.ACTION_VIEW).apply {
         data = android.net.Uri.parse(clickUrl)
@@ -413,13 +429,34 @@ suspend fun showWebNotificationAndAwait(
         intent,
         android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
     )
-    val notification = androidx.core.app.NotificationCompat.Builder(context, channelId)
+    val builder = androidx.core.app.NotificationCompat.Builder(context, channelId)
         .setSmallIcon(android.R.drawable.ic_popup_reminder)
         .setContentTitle("[$resolvedName] $title")
         .setContentText(body)
         .setAutoCancel(true)
         .setContentIntent(pendingIntent)
-        .build()
+    if (!subText.isNullOrBlank()) builder.setSubText(subText)
+    if (largeIcon != null) builder.setLargeIcon(largeIcon)
+    if (progress != null) builder.setProgress(100, progress.coerceIn(0, 100), false)
+    if (priorityOverride != null) builder.setPriority(priorityOverride.coerceIn(-2, 2))
+    if (silent) builder.setSilent(true)
+    when {
+        bigPicture != null -> {
+            val style = androidx.core.app.NotificationCompat.BigPictureStyle().bigPicture(bigPicture)
+            if (body.isNotBlank()) style.setSummaryText(body)
+            builder.setStyle(style)
+        }
+        listItems.isNotEmpty() -> {
+            val style = androidx.core.app.NotificationCompat.InboxStyle()
+            listItems.take(5).forEach { style.addLine(it) }
+            if (body.isNotBlank()) style.setSummaryText(body)
+            builder.setStyle(style)
+        }
+        body.length > 50 || body.contains('\n') -> {
+            builder.setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(body))
+        }
+    }
+    val notification = builder.build()
 
     val tag = "$websiteUrl|$clickUrl"
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager

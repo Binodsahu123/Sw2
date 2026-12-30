@@ -1491,16 +1491,61 @@ object V8WorkerBootstrap {
                             query: function(queryInfo, cb) { return __callHost('search.query', [queryInfo || {}], cb); }
                         },
                         notifications: {
-                            create: function(idOrOptions, optionsOrCb, cb) {
-                                if (typeof idOrOptions === 'string') return __callHost('notifications.create', [idOrOptions, optionsOrCb || {}], cb);
-                                return __callHost('notifications.create', [idOrOptions || {}], optionsOrCb);
+                            TemplateType: {
+                                BASIC: 'basic',
+                                IMAGE: 'image',
+                                LIST: 'list',
+                                PROGRESS: 'progress'
                             },
-                            update: function(id, options, cb) { return __callHost('notifications.update', [id, options || {}], cb); },
-                            clear: function(id, cb) { return __callHost('notifications.clear', [id], cb); },
+                            PermissionLevel: {
+                                GRANTED: 'granted',
+                                DENIED: 'denied'
+                            },
+                            create: function(idOrOptions, optionsOrCb, cb) {
+                                var notifId = '';
+                                var opts = {};
+                                var callbackFn = undefined;
+                                if (typeof idOrOptions === 'string' || idOrOptions === null || idOrOptions === undefined) {
+                                    notifId = typeof idOrOptions === 'string' ? idOrOptions : '';
+                                    opts = (optionsOrCb && typeof optionsOrCb === 'object') ? optionsOrCb : {};
+                                    callbackFn = typeof cb === 'function' ? cb : (typeof optionsOrCb === 'function' ? optionsOrCb : undefined);
+                                } else if (typeof idOrOptions === 'object') {
+                                    opts = idOrOptions || {};
+                                    callbackFn = typeof optionsOrCb === 'function' ? optionsOrCb : (typeof cb === 'function' ? cb : undefined);
+                                }
+                                var callArgs = notifId ? [notifId, opts] : [opts];
+                                var unwrapId = function(res) {
+                                    return (res && typeof res === 'object' && typeof res.notificationId === 'string') ? res.notificationId : res;
+                                };
+                                if (typeof callbackFn === 'function') {
+                                    return __callHost('notifications.create', callArgs, function(res) { callbackFn(unwrapId(res)); });
+                                }
+                                return __callHost('notifications.create', callArgs).then(unwrapId);
+                            },
+                            update: function(id, options, cb) {
+                                var unwrapUpdated = function(res) {
+                                    return (res && typeof res === 'object' && typeof res.updated === 'boolean') ? res.updated : res;
+                                };
+                                if (typeof cb === 'function') {
+                                    return __callHost('notifications.update', [id, options || {}], function(res) { cb(unwrapUpdated(res)); });
+                                }
+                                return __callHost('notifications.update', [id, options || {}]).then(unwrapUpdated);
+                            },
+                            clear: function(id, cb) {
+                                var unwrapCleared = function(res) {
+                                    return (res && typeof res === 'object' && typeof res.cleared === 'boolean') ? res.cleared : res;
+                                };
+                                if (typeof cb === 'function') {
+                                    return __callHost('notifications.clear', [id], function(res) { cb(unwrapCleared(res)); });
+                                }
+                                return __callHost('notifications.clear', [id]).then(unwrapCleared);
+                            },
                             getAll: function(cb) { return __callHost('notifications.getAll', [], cb); },
+                            getPermissionLevel: function(cb) { return __callHost('notifications.getPermissionLevel', [], cb); },
                             onClosed: __createEvent('notifications.onClosed'),
                             onClicked: __createEvent('notifications.onClicked'),
-                            onButtonClicked: __createEvent('notifications.onButtonClicked')
+                            onButtonClicked: __createEvent('notifications.onButtonClicked'),
+                            onShowSettings: __createEvent('notifications.onShowSettings')
                         },
                         sidePanel: {
                             setOptions: function(options, cb) { return __callHost('sidePanel.setOptions', [options || {}], cb); },

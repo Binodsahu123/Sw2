@@ -93,6 +93,10 @@ class V8RuntimeTest {
         assertTrue("Bootstrap must normalize lowercase DNR permissions", optionalDnrOnlyScript.contains("declarativenetrequest"))
         assertTrue("Bootstrap must gate chrome.declarativeNetRequest when unpermitted", optionalDnrOnlyScript.contains("__gatedChromeNamespaces"))
         assertTrue("Dynamic namespace proxy must preserve native toString/valueOf", optionalDnrOnlyScript.contains("__nativeFunctionProps"))
+        assertTrue("Bootstrap must expose chrome.notifications.TemplateType", script.contains("TemplateType:"))
+        assertTrue("Bootstrap must expose chrome.notifications.PermissionLevel", script.contains("PermissionLevel:"))
+        assertTrue("Bootstrap must expose chrome.notifications.getPermissionLevel", script.contains("notifications.getPermissionLevel"))
+        assertTrue("Bootstrap must unwrap notificationId string from notifications.create", script.contains("typeof res.notificationId === 'string'"))
         assertTrue("V8BuildContract must declare all 4 ABIs", V8BuildContract.SUPPORTED_ABIS.containsAll(listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")))
     }
 

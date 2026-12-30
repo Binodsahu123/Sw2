@@ -3027,14 +3027,51 @@ class ExtensionEngineImpl(
                             onChanged: createEvent(contextExtId, "downloads.onChanged")
                         },
                         notifications: {
-                            create: makeAsyncApi("notifications.create"),
-                            update: makeAsyncApi("notifications.update"),
-                            clear: makeAsyncApi("notifications.clear"),
+                            TemplateType: {
+                                BASIC: "basic",
+                                IMAGE: "image",
+                                LIST: "list",
+                                PROGRESS: "progress"
+                            },
+                            PermissionLevel: {
+                                GRANTED: "granted",
+                                DENIED: "denied"
+                            },
+                            create: function(idOrOptions, optionsOrCb, callback) {
+                                var notifId = "";
+                                var opts = {};
+                                var cb = undefined;
+                                if (typeof idOrOptions === "string" || idOrOptions === null || idOrOptions === undefined) {
+                                    notifId = typeof idOrOptions === "string" ? idOrOptions : "";
+                                    opts = (optionsOrCb && typeof optionsOrCb === "object") ? optionsOrCb : {};
+                                    cb = typeof callback === "function" ? callback : (typeof optionsOrCb === "function" ? optionsOrCb : undefined);
+                                } else if (typeof idOrOptions === "object") {
+                                    opts = idOrOptions || {};
+                                    cb = typeof optionsOrCb === "function" ? optionsOrCb : (typeof callback === "function" ? callback : undefined);
+                                }
+                                var p = bridgeCall("notifications.create", notifId ? [notifId, opts] : [opts]).then(function(res) {
+                                    return (res && typeof res === "object" && typeof res.notificationId === "string") ? res.notificationId : res;
+                                });
+                                return attachCallback(p, cb, "notifications.create");
+                            },
+                            update: function(id, options, callback) {
+                                var p = bridgeCall("notifications.update", [id, options || {}]).then(function(res) {
+                                    return (res && typeof res === "object" && typeof res.updated === "boolean") ? res.updated : res;
+                                });
+                                return attachCallback(p, callback, "notifications.update");
+                            },
+                            clear: function(id, callback) {
+                                var p = bridgeCall("notifications.clear", [id]).then(function(res) {
+                                    return (res && typeof res === "object" && typeof res.cleared === "boolean") ? res.cleared : res;
+                                });
+                                return attachCallback(p, callback, "notifications.clear");
+                            },
                             getAll: makeAsyncApi("notifications.getAll"),
                             getPermissionLevel: makeAsyncApi("notifications.getPermissionLevel"),
                             onClosed: createEvent(contextExtId, "notifications.onClosed"),
                             onClicked: createEvent(contextExtId, "notifications.onClicked"),
-                            onButtonClicked: createEvent(contextExtId, "notifications.onButtonClicked")
+                            onButtonClicked: createEvent(contextExtId, "notifications.onButtonClicked"),
+                            onShowSettings: createEvent(contextExtId, "notifications.onShowSettings")
                         },
                         idle: {
                             queryState: makeAsyncApi("idle.queryState"),
