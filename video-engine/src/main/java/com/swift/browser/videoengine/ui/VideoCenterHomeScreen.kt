@@ -67,6 +67,7 @@ fun VideoCenterHomeScreen(
     }
 
     var activePlaybackVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var showYouTubeSpace by remember { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showFilterMenu by remember { mutableStateOf(false) }
@@ -77,6 +78,9 @@ fun VideoCenterHomeScreen(
 
     BackHandler(enabled = true) {
         when {
+            showYouTubeSpace -> {
+                showYouTubeSpace = false
+            }
             activePlaybackVideo != null -> {
                 activePlaybackVideo = null
             }
@@ -88,6 +92,13 @@ fun VideoCenterHomeScreen(
                 onBack()
             }
         }
+    }
+
+    if (showYouTubeSpace) {
+        com.swift.browser.videoengine.youtube.YouTubeSpaceScreen(
+            onBack = { showYouTubeSpace = false }
+        )
+        return
     }
 
     if (!hasPermission) {
@@ -167,6 +178,34 @@ fun VideoCenterHomeScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f)
                             )
+
+                            Surface(
+                                color = Color(0xFFEF4444).copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { showYouTubeSpace = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayCircleFilled,
+                                        contentDescription = "Online YouTube",
+                                        tint = Color(0xFFEF4444),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Online",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
 
                             IconButton(onClick = { android.os.Handler(android.os.Looper.getMainLooper()).post { isSearchActive = true } }) {
                                 Icon(Icons.Default.Search, contentDescription = "Search", tint = Color.White)

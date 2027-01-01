@@ -5,6 +5,13 @@ import com.swift.browser.videoengine.controls.PlaybackSpeedManager
 import com.swift.browser.videoengine.controls.VideoAspectRatioController
 import com.swift.browser.videoengine.model.VideoItem
 import com.swift.browser.videoengine.playback.VideoQueueManager
+import com.swift.browser.videoengine.pip.PictureInPictureManager
+import com.swift.browser.videoengine.youtube.EMBED_PARENT_ORIGIN
+import com.swift.browser.videoengine.youtube.YouTubeLinks
+import com.swift.browser.videoengine.youtube.YouTubeWebViewFactory
+import com.swift.browser.videoengine.youtube.buildNextVideoScript
+import com.swift.browser.videoengine.youtube.buildPlaylistQueueScript
+import com.swift.browser.videoengine.youtube.buildSettingsPayload
 import com.swift.browser.videoengine.live.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -1278,6 +1285,70 @@ class VideoEngineUnitTest {
             encoder.release()
         } catch (e: Exception) {
             // Expected under raw JVM stub
+        }
+    }
+
+    @Test
+    fun testYouTubeLinksAndScriptBridgeHelpers() {
+        assertTrue(YouTubeLinks.isYouTubePage("https://m.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertTrue(YouTubeLinks.isYouTubePage("https://youtu.be/dQw4w9WgXcQ"))
+        assertFalse(YouTubeLinks.isYouTubePage("https://example.com/watch?v=dQw4w9WgXcQ"))
+        assertTrue(YouTubeLinks.isShorts("https://m.youtube.com/shorts/abc12345678"))
+        assertEquals("dQw4w9WgXcQ", YouTubeLinks.videoId("https://youtu.be/dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", YouTubeLinks.videoId("https://m.youtube.com/embed/dQw4w9WgXcQ"))
+        assertEquals(
+            "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+            YouTubeLinks.watchAddress("https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=RDxyz123")
+        )
+        assertEquals(
+            "https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123&index=2",
+            YouTubeLinks.watchAddress("https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123&index=2")
+        )
+        assertEquals("home", YouTubeLinks.sectionOf("https://m.youtube.com/"))
+        assertEquals("subscriptions", YouTubeLinks.sectionOf("https://m.youtube.com/feed/subscriptions"))
+        assertEquals("you", YouTubeLinks.sectionOf("https://m.youtube.com/feed/you"))
+        assertTrue(YouTubeLinks.pivotScript("shorts").contains("/shorts"))
+
+        val payload = buildSettingsPayload(requestId = 7, videoId = "dQw4w9WgXcQ", op = "quality", value = "hd720")
+        assertEquals("youto-settings", payload.getString("type"))
+        assertEquals(7, payload.getInt("request"))
+        assertEquals("dQw4w9WgXcQ", payload.getString("video"))
+        assertEquals("quality", payload.getString("op"))
+        assertEquals("hd720", payload.getString("value"))
+        assertEquals("https://www.youtube.com", EMBED_PARENT_ORIGIN)
+
+        val nextOut = buildNextVideoScript(
+            rawJs = "(function(c){ return __WATCH_ADDRESS__ + ':' + c; })(__CURRENT_VIDEO__)",
+            watchAddress = "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+            videoId = "dQw4w9WgXcQ"
+        )
+        assertFalse(nextOut.contains("__WATCH_ADDRESS__"))
+        assertFalse(nextOut.contains("__CURRENT_VIDEO__"))
+        assertTrue(nextOut.contains("dQw4w9WgXcQ"))
+
+        val queueOut = buildPlaylistQueueScript(
+            rawJs = "(function(a){ return a; })(__QUEUE_ADDRESS__)",
+            pageUrl = "https://m.youtube.com/playlist?list=PL123"
+        )
+        assertFalse(queueOut.contains("__QUEUE_ADDRESS__"))
+        assertTrue(queueOut.contains("PL123"))
+
+        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
+        val pipManager = PictureInPictureManager(ctx)
+        assertFalse(pipManager.enterPictureInPicture(null, true))
+        val expectedAssets = listOf(
+            "next-video.js",
+            "player-overlays.js",
+            "player-settings.js",
+            "playlist-queue.js",
+            "shorts-ads.js",
+            "shorts-shield.js",
+            "watch-page-panels.js",
+            "youtube-feed-ads.js",
+            "youtube-pivots.js"
+        )
+        expectedAssets.forEach { asset ->
+            assertTrue("Missing or empty asset youtube/$asset", YouTubeWebViewFactory.readAsset(ctx, asset).isNotBlank())
         }
     }
 }

@@ -20,6 +20,12 @@ android {
     buildFeatures {
         compose = true
     }
+
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
 }
 
 dependencies {
@@ -41,9 +47,11 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.video)
     implementation("androidx.media:media:1.7.0")
+    implementation(libs.androidx.webkit)
     implementation(libs.accompanist.permissions)
     implementation(project(":notification-engine"))
     implementation(project(":audio-engine"))
+    implementation(project(":adblock-rust-engine"))
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
