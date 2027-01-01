@@ -170,7 +170,7 @@ class AudioPlaybackService : Service() {
                 override fun onSkipToNext() {
                     if (resolveIsWebMediaMode()) {
                         isWebMediaMode = true
-                        WebMediaPlaybackController.seekWebMediaByDelta(10_000L) { newPos ->
+                        WebMediaPlaybackController.skipWebMedia(next = true) { newPos ->
                             updateWebPlaybackState(WebMediaPlaybackController.isMediaPlaying, newPos)
                         }
                     } else {
@@ -181,7 +181,7 @@ class AudioPlaybackService : Service() {
                 override fun onSkipToPrevious() {
                     if (resolveIsWebMediaMode()) {
                         isWebMediaMode = true
-                        WebMediaPlaybackController.seekWebMediaByDelta(-10_000L) { newPos ->
+                        WebMediaPlaybackController.skipWebMedia(next = false) { newPos ->
                             updateWebPlaybackState(WebMediaPlaybackController.isMediaPlaying, newPos)
                         }
                     } else {
@@ -302,12 +302,12 @@ class AudioPlaybackService : Service() {
                 showForegroundNotification(WebMediaPlaybackController.currentTitle, false, WebMediaPlaybackController.isPrivateSession)
             }
             "ACTION_NEXT" -> {
-                WebMediaPlaybackController.seekWebMediaByDelta(10_000L) { newPos ->
+                WebMediaPlaybackController.skipWebMedia(next = true) { newPos ->
                     updateWebPlaybackState(WebMediaPlaybackController.isMediaPlaying, newPos)
                 }
             }
             "ACTION_PREVIOUS" -> {
-                WebMediaPlaybackController.seekWebMediaByDelta(-10_000L) { newPos ->
+                WebMediaPlaybackController.skipWebMedia(next = false) { newPos ->
                     updateWebPlaybackState(WebMediaPlaybackController.isMediaPlaying, newPos)
                 }
             }

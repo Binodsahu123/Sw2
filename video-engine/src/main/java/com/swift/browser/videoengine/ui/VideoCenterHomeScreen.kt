@@ -27,11 +27,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.swift.browser.videoengine.core.VideoPlayerEngine
 import com.swift.browser.videoengine.library.VideoSortBy
 import com.swift.browser.videoengine.library.VideoViewMode
 import com.swift.browser.videoengine.model.VideoItem
+import com.swift.browser.videoengine.youtube.YouTubeSpaceSessionManager
+import com.swift.browser.videoengine.youtube.findActivity
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,8 +42,14 @@ fun VideoCenterHomeScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val lifecycleOwner = LocalLifecycleOwner.current
     val engine = remember { VideoPlayerEngine.getInstance(context) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(activity, lifecycleOwner) {
+        YouTubeSpaceSessionManager.warmUp(context, activity, lifecycleOwner)
+    }
 
     var selectedTab by remember { mutableStateOf(0) }
     val tabs = listOf("Video", "Folder", "Playlist")

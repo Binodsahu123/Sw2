@@ -41,9 +41,10 @@ fun YouTubeSpaceScreen(
     val theme = remember(context) { YoutoTheme(context) }
 
     var activeController by remember { mutableStateOf<YouTubeDualPlayerController?>(null) }
+    val isInPip by YouTubeSpacePipBridge.isInPipMode.collectAsState()
 
     val stageView = remember(context, activity, lifecycleOwner) {
-        YoutoSpaceRootView(
+        YouTubeSpaceSessionManager.acquire(
             context = context,
             activity = activity,
             lifecycleOwner = lifecycleOwner,
@@ -93,7 +94,7 @@ fun YouTubeSpaceScreen(
 
     DisposableEffect(stageView) {
         onDispose {
-            stageView.destroyAll()
+            YouTubeSpaceSessionManager.detach(stageView)
         }
     }
 
@@ -103,13 +104,18 @@ fun YouTubeSpaceScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(theme.bg))
+    val baseModifier = Modifier
+        .fillMaxSize()
+        .background(Color(theme.bg))
+    val paddedModifier = if (isInPip) {
+        baseModifier
+    } else {
+        baseModifier
             .statusBarsPadding()
             .navigationBarsPadding()
-    ) {
+    }
+
+    Box(modifier = paddedModifier) {
         AndroidView(
             factory = { stageView },
             modifier = Modifier.fillMaxSize()
@@ -117,7 +123,7 @@ fun YouTubeSpaceScreen(
     }
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null

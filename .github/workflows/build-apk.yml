@@ -81,9 +81,9 @@ jobs:
       - name: Generate Gradle Wrapper
         run: gradle wrapper --gradle-version 9.3.1
 
-      - name: Run Unit Tests (Extensions, V8 Runtime, VPN, Video & Browser Engines)
+      - name: Run Unit Tests (Extensions, V8 Runtime, VPN, Audio, Video & Browser Engines)
         continue-on-error: true
-        run: ./gradlew :extension-v8-runtime:testDebugUnitTest :extension-engine:testDebugUnitTest :vpn-engine:testDebugUnitTest :video-engine:testDebugUnitTest :browser-engine:testDebugUnitTest --continue --stacktrace
+        run: ./gradlew :extension-v8-runtime:testDebugUnitTest :extension-engine:testDebugUnitTest :vpn-engine:testDebugUnitTest :audio-engine:testDebugUnitTest :video-engine:testDebugUnitTest :browser-engine:testDebugUnitTest --continue --stacktrace
 
       - name: Generate fallback debug.keystore if missing
         run: |

@@ -258,4 +258,161 @@ class YoutoFrontendUiUnitTest {
         settingsDialog.dismiss()
         assertFalse(settingsDialog.isShowing)
     }
+
+    @Test
+    fun testShortsMarginAndMiniPlayerSuppression() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+
+        assertEquals(56, YoutoSpaceRootView.computeBrowseBottomMarginDp(hasVisibleMiniCard = false))
+        assertEquals(124, YoutoSpaceRootView.computeBrowseBottomMarginDp(hasVisibleMiniCard = true))
+
+        assertTrue(
+            YoutoSpaceRootView.shouldShowMiniCard(
+                hasController = true,
+                isMinimized = true,
+                isFullscreen = false,
+                inPip = false,
+                currentBrowseUrl = "https://m.youtube.com/"
+            )
+        )
+        assertFalse(
+            YoutoSpaceRootView.shouldShowMiniCard(
+                hasController = true,
+                isMinimized = true,
+                isFullscreen = false,
+                inPip = false,
+                currentBrowseUrl = "https://m.youtube.com/shorts"
+            )
+        )
+        assertFalse(
+            YoutoSpaceRootView.shouldShowMiniCard(
+                hasController = true,
+                isMinimized = true,
+                isFullscreen = false,
+                inPip = false,
+                currentBrowseUrl = "https://m.youtube.com/shorts/dQw4w9WgXcQ"
+            )
+        )
+
+        val stage = YoutoSpaceRootView(
+            context = activity,
+            activity = activity,
+            lifecycleOwner = null,
+            onExitSpace = {},
+            onControllerChanged = {}
+        )
+        assertEquals(
+            com.swift.browser.videoengine.youtube.YoutoTheme.dp(activity, 56),
+            stage.browseBottomMarginPx()
+        )
+        stage.handleBrowseUrlUpdated("https://m.youtube.com/shorts")
+        assertEquals(
+            com.swift.browser.videoengine.youtube.YoutoTheme.dp(activity, 56),
+            stage.browseBottomMarginPx()
+        )
+        assertFalse(stage.isMiniCardVisible())
+        stage.destroyAll()
+    }
+
+    @Test
+    fun testLoadErrorPolicyAndTransientConnectionResetRecovery() {
+        val policy = com.swift.browser.videoengine.youtube.YouTubeLoadErrorPolicy
+        assertTrue(policy.isTransientError(android.webkit.WebViewClient.ERROR_UNKNOWN, "net::ERR_CONNECTION_RESET"))
+        assertTrue(policy.isIgnoredAbort(-1, "net::ERR_ABORTED"))
+        assertFalse(policy.isIgnoredAbort(-1, "net::ERR_CONNECTION_RESET"))
+
+        assertEquals(
+            com.swift.browser.videoengine.youtube.YouTubeLoadErrorPolicy.Decision.RETRY_NETWORK,
+            policy.decideNextStep(-1, "net::ERR_CONNECTION_RESET", isOnline = true, attemptCount = 0, triedCacheFallback = false)
+        )
+        assertEquals(
+            com.swift.browser.videoengine.youtube.YouTubeLoadErrorPolicy.Decision.RETRY_NETWORK,
+            policy.decideNextStep(-1, "net::ERR_CONNECTION_RESET", isOnline = true, attemptCount = 2, triedCacheFallback = false)
+        )
+        assertEquals(
+            com.swift.browser.videoengine.youtube.YouTubeLoadErrorPolicy.Decision.TRY_CACHE_FALLBACK,
+            policy.decideNextStep(-1, "net::ERR_CONNECTION_RESET", isOnline = true, attemptCount = 3, triedCacheFallback = false)
+        )
+        assertEquals(
+            com.swift.browser.videoengine.youtube.YouTubeLoadErrorPolicy.Decision.TRY_CACHE_FALLBACK,
+            policy.decideNextStep(-2, "net::ERR_INTERNET_DISCONNECTED", isOnline = false, attemptCount = 0, triedCacheFallback = false)
+        )
+        assertEquals(
+            com.swift.browser.videoengine.youtube.YouTubeLoadErrorPolicy.Decision.SHOW_ERROR_UI,
+            policy.decideNextStep(-2, "net::ERR_INTERNET_DISCONNECTED", isOnline = false, attemptCount = 0, triedCacheFallback = true)
+        )
+
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val stage = YoutoSpaceRootView(
+            context = activity,
+            activity = activity,
+            lifecycleOwner = null,
+            onExitSpace = {},
+            onControllerChanged = {}
+        )
+        val client = stage.browseWebView.webViewClient
+        @Suppress("DEPRECATION")
+        client.onReceivedError(
+            stage.browseWebView,
+            android.webkit.WebViewClient.ERROR_UNKNOWN,
+            "net::ERR_CONNECTION_RESET",
+            "https://m.youtube.com/"
+        )
+        assertEquals(View.INVISIBLE, stage.browseWebView.visibility)
+        assertTrue(stage.isBrowseErrorVisible())
+
+        client.onPageCommitVisible(stage.browseWebView, "https://m.youtube.com/")
+        assertEquals(View.VISIBLE, stage.browseWebView.visibility)
+        assertFalse(stage.isBrowseErrorVisible())
+        stage.destroyAll()
+    }
+
+    @Test
+    fun testPipBridgeAndSessionManagerReuse() {
+        val bridge = com.swift.browser.videoengine.youtube.YouTubeSpacePipBridge
+        val sessionMgr = com.swift.browser.videoengine.youtube.YouTubeSpaceSessionManager
+        bridge.resetForTest()
+        sessionMgr.resetForTest()
+
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        var pipEnteredCount = 0
+        var pipStateObserved: Boolean? = null
+
+        val handler = object : com.swift.browser.videoengine.youtube.YouTubeSpacePipBridge.PipHostHandler {
+            override fun canAutoEnterPip(): Boolean = true
+            override fun enterPipFromLeaveHint(activity: Activity): Boolean {
+                pipEnteredCount++
+                return true
+            }
+            override fun onPipModeChanged(inPip: Boolean, activity: Activity?) {
+                pipStateObserved = inPip
+            }
+        }
+        bridge.registerHandler(handler)
+        bridge.markSuppressNextAutoPipForBackgroundAudio(5_000L)
+        assertFalse(bridge.onUserLeaveHint(activity))
+        assertEquals(0, pipEnteredCount)
+
+        assertTrue(bridge.onUserLeaveHint(activity))
+        assertEquals(1, pipEnteredCount)
+
+        bridge.onPictureInPictureModeChanged(true, activity)
+        assertEquals(true, pipStateObserved)
+        assertTrue(bridge.isInPipMode.value)
+        bridge.onPictureInPictureModeChanged(false, activity)
+        assertEquals(false, pipStateObserved)
+        assertFalse(bridge.isInPipMode.value)
+
+        sessionMgr.warmUp(activity, activity, null)
+        assertTrue(sessionMgr.hasRetainedStage())
+        val first = sessionMgr.acquire(activity, activity, null, {}, {})
+        val second = sessionMgr.acquire(activity, activity, null, {}, {})
+        assertTrue(first === second)
+
+        sessionMgr.detach(first)
+        assertTrue(sessionMgr.hasRetainedStage())
+        sessionMgr.releaseForActivity(activity)
+        assertFalse(sessionMgr.hasRetainedStage())
+        bridge.resetForTest()
+    }
 }

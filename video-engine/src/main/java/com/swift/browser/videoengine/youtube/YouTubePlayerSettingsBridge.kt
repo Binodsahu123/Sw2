@@ -54,6 +54,8 @@ class YouTubePlayerSettingsBridge(
         centerVisibilityListener = listener
     }
 
+    fun attachedWebView(): WebView? = attachedWebView
+
     @SuppressLint("RequiresFeature")
     fun install(rootPlayerView: View, embedTabId: String): Boolean {
         val webView = findWebView(rootPlayerView) ?: return false

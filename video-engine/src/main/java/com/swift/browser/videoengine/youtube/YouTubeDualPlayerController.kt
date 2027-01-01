@@ -3,6 +3,9 @@ package com.swift.browser.videoengine.youtube
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -12,6 +15,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -46,6 +50,7 @@ import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.Ful
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
 import com.swift.browser.adblockrustengine.webview.AdBlockWebViewHook
 import com.swift.browser.audioengine.WebMediaPlaybackController
+import com.swift.browser.cookieengine.CookieEngineApi
 import com.swift.browser.videoengine.R
 import com.swift.browser.videoengine.pip.PictureInPictureManager
 import kotlinx.coroutines.delay
@@ -203,9 +208,12 @@ class YouTubeDualPlayerController(
 
     internal var embedPlayerView: YouTubePlayerView? = null
     internal var embedPlayer: YouTubePlayer? = null
+    internal var embedInnerWebView: WebView? = null
     internal var watchWebView: WebView? = null
     private var embedReady = false
     private var embedInitialized = false
+    private var lastServiceDispatchedPlaying: Boolean? = null
+    private var lastServiceDispatchedTabId: String? = null
 
     fun openVideo(nextUrl: String, pushHistory: Boolean = true) {
         val normalized = YouTubeLinks.watchAddress(nextUrl).ifBlank { nextUrl }
@@ -263,6 +271,15 @@ class YouTubeDualPlayerController(
             settingsBridge = it
         }
         bridge.install(view, embedTabId)
+        val innerWv = bridge.attachedWebView()
+        embedInnerWebView = innerWv
+        if (innerWv != null) {
+            runCatching { CookieEngineApi.getInstance(context).setupNormalCookies(innerWv) }
+            runCatching { WebMediaPlaybackController.registerWebView(embedTabId, innerWv) }
+        }
+        runCatching {
+            WebMediaPlaybackController.registerCommandDelegate(embedTabId, buildCommandDelegate(embedTabId))
+        }
 
         view.addFullscreenListener(object : FullscreenListener {
             override fun onEnterFullscreen(fullscreenView: View, exitFullscreen: () -> Unit) {
@@ -337,6 +354,11 @@ class YouTubeDualPlayerController(
                     if (!watchFallback) {
                         if (second > currentSecond + 0.08f) playbackStarted = true
                         currentSecond = second
+                        WebMediaPlaybackController.updatePlaybackPosition(
+                            tabId = embedTabId,
+                            posMs = (second * 1000f).toLong().coerceAtLeast(0L),
+                            durMs = (durationSeconds * 1000f).toLong().coerceAtLeast(0L)
+                        )
                     }
                 }
 
@@ -357,6 +379,9 @@ class YouTubeDualPlayerController(
     fun attachWatchWebView(webView: WebView, client: YouTubeAdBlockWebViewFactory.AdBlockedYouTubeWebViewClient) {
         watchWebView = webView
         watchWebViewClient = client
+        runCatching {
+            WebMediaPlaybackController.registerCommandDelegate(watchTabId, buildCommandDelegate(watchTabId))
+        }
     }
 
     private fun scheduleStartupWatchdog(targetVideoId: String, expectedAction: Int) {
@@ -456,16 +481,89 @@ class YouTubeDualPlayerController(
     }
 
     fun togglePlayPause() {
+        if (isPlaying) {
+            pausePlayback(byUser = true)
+        } else {
+            resumePlayback()
+        }
+    }
+
+    fun pausePlayback(byUser: Boolean = true) {
         if (watchFallback) {
             watchWebView?.evaluateJavascript(
-                "(function(){var v=document.querySelector('video');if(!v)return;if(v.paused){v.muted=false;var p=v.play();if(p&&p.catch)p.catch(function(){});}else{v.pause();}})();",
+                "(function(){var v=document.querySelector('video');if(v&&!v.paused)v.pause();})();",
                 null
             )
-            isPlaying = !isPlaying
-            syncBackgroundMediaState(playing = isPlaying, pausedByUser = !isPlaying)
         } else {
-            val player = embedPlayer ?: return
-            if (isPlaying) player.pause() else player.play()
+            embedPlayer?.pause()
+        }
+        isPlaying = false
+        syncBackgroundMediaState(playing = false, pausedByUser = byUser)
+    }
+
+    fun resumePlayback() {
+        if (watchFallback) {
+            watchWebView?.evaluateJavascript(
+                "(function(){var v=document.querySelector('video');if(!v)return;v.muted=false;var p=v.play();if(p&&p.catch)p.catch(function(){});})();",
+                null
+            )
+        } else {
+            embedPlayer?.play()
+        }
+        isPlaying = true
+        syncBackgroundMediaState(playing = true, pausedByUser = false)
+    }
+
+    private fun buildCommandDelegate(ownerTabId: String): WebMediaPlaybackController.PlaybackCommandDelegate {
+        return object : WebMediaPlaybackController.PlaybackCommandDelegate {
+            override fun onPlaybackCommand(tabId: String, command: String, valueMs: Long): Boolean {
+                if (tabId != ownerTabId) return false
+                when (command) {
+                    "PLAY" -> {
+                        resumePlayback()
+                        return true
+                    }
+                    "PAUSE", "PAUSE_SWITCH" -> {
+                        pausePlayback(byUser = true)
+                        return true
+                    }
+                    "PAUSE_FOCUS" -> {
+                        pausePlayback(byUser = false)
+                        return true
+                    }
+                    "STOP" -> {
+                        pausePlayback(byUser = true)
+                        return true
+                    }
+                    "SEEK" -> {
+                        seekTo(valueMs.toFloat() / 1000f)
+                        syncBackgroundMediaState(playing = isPlaying, pausedByUser = !isPlaying)
+                        return true
+                    }
+                    "SEEK_DELTA" -> {
+                        seekBy(valueMs.toFloat() / 1000f)
+                        syncBackgroundMediaState(playing = isPlaying, pausedByUser = !isPlaying)
+                        return true
+                    }
+                    "NEXT" -> {
+                        if (suggestedNextUrl.isNotBlank()) {
+                            triggerNext()
+                        } else {
+                            seekBy(10f)
+                        }
+                        return true
+                    }
+                    "PREVIOUS" -> {
+                        if (canGoPrevious) {
+                            previous()
+                        } else {
+                            seekBy(-10f)
+                        }
+                        return true
+                    }
+                    else -> return false
+                }
+            }
         }
     }
 
@@ -547,6 +645,11 @@ class YouTubeDualPlayerController(
                 if (sec.isFinite()) {
                     currentSecond = sec
                     watchRecovery.observe(videoId, playingNow, sec)
+                    WebMediaPlaybackController.updatePlaybackPosition(
+                        tabId = watchTabId,
+                        posMs = (sec * 1000f).toLong().coerceAtLeast(0L),
+                        durMs = (dur * 1000f).toLong().coerceAtLeast(0L)
+                    )
                 }
                 isPlaying = playingNow
                 if (ended) {
@@ -654,6 +757,20 @@ class YouTubeDualPlayerController(
         syncBackgroundMediaState(playing = isPlaying, pausedByUser = !isPlaying)
     }
 
+    fun activateBackgroundAudioMode(activity: Activity?): Boolean {
+        backgroundListeningEnabled = true
+        runCatching { embedPlayerView?.enableBackgroundPlayback(true) }
+        if (!isPlaying) {
+            resumePlayback()
+        } else {
+            syncBackgroundMediaState(playing = true, pausedByUser = false)
+        }
+        YouTubeSpacePipBridge.markSuppressNextAutoPipForBackgroundAudio()
+        return runCatching {
+            activity?.moveTaskToBack(true) ?: false
+        }.getOrDefault(false)
+    }
+
     fun startSleepTimer(minutes: Int) {
         if (minutes <= 0) return
         sleepDeadlineElapsedMs = SystemClock.elapsedRealtime() + minutes * 60_000L
@@ -689,7 +806,17 @@ class YouTubeDualPlayerController(
         }
     }
 
-    fun enterPip(activity: Activity?): Boolean = pipManager.enterPictureInPicture(activity, isPlaying)
+    fun enterPip(activity: Activity?, sourceRectHint: Rect? = null): Boolean =
+        pipManager.enterPictureInPicture(activity, isPlaying, sourceRectHint)
+
+    fun updatePipParams(activity: Activity?, sourceRectHint: Rect? = null) {
+        pipManager.setPipState(true)
+        pipManager.updatePipParams(activity, isPlaying, sourceRectHint)
+    }
+
+    fun onPipExited() {
+        pipManager.setPipState(false)
+    }
 
     fun onWatchPanelChanged(open: Boolean) {
         isWatchPanelOpen = open
@@ -706,19 +833,82 @@ class YouTubeDualPlayerController(
     }
 
     fun syncBackgroundMediaState(playing: Boolean, pausedByUser: Boolean? = null) {
-        if (!backgroundListeningEnabled && !playing) return
-        val activeWv = if (watchFallback) watchWebView else null
+        val activeTab = if (watchFallback) watchTabId else embedTabId
+        val activeWv = if (watchFallback) watchWebView else embedInnerWebView
+        val effectivePlaying = playing && backgroundListeningEnabled
+        val posMs = (currentSecond * 1000f).toLong().coerceAtLeast(0L)
+        val durMs = (durationSeconds * 1000f).toLong().coerceAtLeast(0L)
+        val artUrl = if (videoId.isNotBlank()) "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" else ""
+
+        if (!backgroundListeningEnabled && !playing) {
+            lastServiceDispatchedPlaying = false
+            WebMediaPlaybackController.broadcastEnded(context, activeTab)
+            return
+        }
+
         runCatching {
             WebMediaPlaybackController.updateMediaState(
-                tabId = if (watchFallback) watchTabId else embedTabId,
+                tabId = activeTab,
                 webView = activeWv,
                 title = videoTitle,
-                playing = playing && backgroundListeningEnabled,
+                playing = effectivePlaying,
                 url = watchUrl,
-                posMs = (currentSecond * 1000f).toLong().coerceAtLeast(0L),
-                durMs = (durationSeconds * 1000f).toLong().coerceAtLeast(0L),
+                posMs = posMs,
+                durMs = durMs,
+                artworkUrl = artUrl,
+                isPrivate = false,
                 pausedByUserHint = pausedByUser
             )
+        }
+        dispatchPlaybackServiceUpdate(
+            tabId = activeTab,
+            playing = effectivePlaying,
+            posMs = posMs,
+            durMs = durMs,
+            artworkUrl = artUrl,
+            pausedByUser = pausedByUser ?: !effectivePlaying
+        )
+    }
+
+    private fun dispatchPlaybackServiceUpdate(
+        tabId: String,
+        playing: Boolean,
+        posMs: Long,
+        durMs: Long,
+        artworkUrl: String,
+        pausedByUser: Boolean
+    ) {
+        if (!playing && lastServiceDispatchedPlaying != true) return
+        val shouldStartForeground = playing &&
+            (lastServiceDispatchedPlaying != true || lastServiceDispatchedTabId != tabId)
+        lastServiceDispatchedPlaying = playing
+        lastServiceDispatchedTabId = tabId
+
+        val updateIntent = Intent("com.swift.browser.WEB_MEDIA_UPDATE").apply {
+            setPackage(context.packageName)
+            putExtra("MEDIA_SOURCE", "WEB_MEDIA")
+            putExtra("TAB_ID", tabId)
+            putExtra("TITLE", videoTitle.ifBlank { "YouTube Video" })
+            putExtra("PLAYING", playing)
+            putExtra("URL", watchUrl)
+            putExtra("IS_PRIVATE", false)
+            putExtra("POSITION_MS", posMs)
+            putExtra("DURATION_MS", durMs)
+            putExtra("ARTWORK_URL", artworkUrl)
+            putExtra("USER_PAUSED", pausedByUser)
+        }
+        runCatching { context.sendBroadcast(updateIntent) }
+        if (shouldStartForeground) {
+            runCatching {
+                val serviceIntent = Intent(updateIntent).apply {
+                    setClassName(context.packageName, "com.swift.browser.audioengine.service.AudioPlaybackService")
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    ContextCompat.startForegroundService(context, serviceIntent)
+                } else {
+                    context.startService(serviceIntent)
+                }
+            }
         }
     }
 
@@ -729,10 +919,19 @@ class YouTubeDualPlayerController(
 
     fun release() {
         handler.removeCallbacksAndMessages(null)
+        lastServiceDispatchedPlaying = false
+        lastServiceDispatchedTabId = null
+        runCatching {
+            WebMediaPlaybackController.broadcastEnded(context, embedTabId)
+            WebMediaPlaybackController.broadcastEnded(context, watchTabId)
+        }
         settingsBridge?.release()
         settingsBridge = null
+        runCatching { WebMediaPlaybackController.unregisterCommandDelegate(embedTabId) }
+        runCatching { WebMediaPlaybackController.unregisterCommandDelegate(watchTabId) }
         runCatching { WebMediaPlaybackController.unregisterWebView(embedTabId) }
         runCatching { WebMediaPlaybackController.unregisterWebView(watchTabId) }
+        embedInnerWebView = null
         runCatching { embedPlayerView?.release() }
         embedPlayerView = null
         embedPlayer = null

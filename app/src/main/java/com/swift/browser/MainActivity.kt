@@ -330,7 +330,27 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            com.swift.browser.videoengine.youtube.YouTubeSpacePipBridge.onUserLeaveHint(this)
+        }
+    }
+
+    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.O)
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        com.swift.browser.videoengine.youtube.YouTubeSpacePipBridge.onPictureInPictureModeChanged(
+            isInPictureInPictureMode,
+            this
+        )
+    }
+
     override fun onDestroy() {
+        com.swift.browser.videoengine.youtube.YouTubeSpaceSessionManager.releaseForActivity(this)
         if (::viewModel.isInitialized) {
             viewModel.onAppDestroy()
         }

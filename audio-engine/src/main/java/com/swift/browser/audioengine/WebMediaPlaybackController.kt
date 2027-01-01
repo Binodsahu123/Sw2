@@ -16,8 +16,17 @@ import java.util.concurrent.ConcurrentHashMap
 object WebMediaPlaybackController {
     private const val TAG = "WebMediaPlaybackController"
 
+    /**
+     * Native/embedded playback delegate (e.g. YouTube IFrame Player API) for tabs whose
+     * `<video>` lives inside a cross-origin frame unreachable from parent-document JS.
+     */
+    interface PlaybackCommandDelegate {
+        fun onPlaybackCommand(tabId: String, command: String, valueMs: Long): Boolean
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val activeWebViews = ConcurrentHashMap<String, WeakReference<WebView>>()
+    private val commandDelegates = ConcurrentHashMap<String, PlaybackCommandDelegate>()
 
     @Volatile
     private var appContext: Context? = null
@@ -72,8 +81,48 @@ object WebMediaPlaybackController {
         Log.d(TAG, "Registered WebView for tabId: $tabId")
     }
 
+    fun registerCommandDelegate(tabId: String, delegate: PlaybackCommandDelegate) {
+        if (tabId.isBlank()) return
+        commandDelegates[tabId] = delegate
+    }
+
+    fun unregisterCommandDelegate(tabId: String) {
+        if (tabId.isBlank()) return
+        commandDelegates.remove(tabId)
+    }
+
+    fun updatePlaybackPosition(tabId: String, posMs: Long, durMs: Long = -1L) {
+        if (tabId.isBlank() || activeTabId != tabId) return
+        if (posMs >= 0L) currentPositionMs = posMs
+        if (durMs > 0L) durationMs = durMs
+    }
+
+    fun broadcastEnded(context: Context, tabId: String) {
+        if (tabId.isBlank()) return
+        try {
+            val endedIntent = Intent("com.swift.browser.WEB_MEDIA_ENDED").apply {
+                setPackage(context.packageName)
+                putExtra("TAB_ID", tabId)
+            }
+            context.sendBroadcast(endedIntent)
+        } catch (_: Exception) {}
+    }
+
+    private fun dispatchDelegate(command: String, valueMs: Long = 0L, targetTabId: String? = activeTabId): Boolean {
+        val id = targetTabId ?: return false
+        val delegate = commandDelegates[id] ?: return false
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return runCatching { delegate.onPlaybackCommand(id, command, valueMs) }.getOrDefault(false)
+        }
+        mainHandler.post {
+            runCatching { delegate.onPlaybackCommand(id, command, valueMs) }
+        }
+        return true
+    }
+
     fun unregisterWebView(tabId: String) {
         if (tabId.isBlank()) return
+        commandDelegates.remove(tabId)
         val removedRef = activeWebViews.remove(tabId)
         val wasActiveTab = activeTabId == tabId
         if (removedRef?.get() == activeMediaWebViewStrongRef || wasActiveTab) {
@@ -109,7 +158,9 @@ object WebMediaPlaybackController {
             onPauseForFocusLoss = { isTransient ->
                 isPausedByAudioFocus = isTransient
                 isMediaPlaying = false
-                pauseWebMediaElementsOnly(markUserPaused = false, markFocusPaused = true)
+                if (!dispatchDelegate("PAUSE_FOCUS", if (isTransient) 1L else 0L)) {
+                    pauseWebMediaElementsOnly(markUserPaused = false, markFocusPaused = true)
+                }
             },
             onPauseForSwitch = {
                 pauseWebMediaForSwitch()
@@ -246,6 +297,10 @@ object WebMediaPlaybackController {
         appContext?.let {
             AudioSessionEngine.getInstance(it).onWebMediaStarted(PlaybackOwner.WEB_MEDIA, buildWebMediaFocusCallbacks())
         }
+        if (dispatchDelegate("PLAY")) {
+            isMediaPlaying = true
+            return
+        }
         mainHandler.post {
             val wv = getActiveWebView()
             if (wv != null) {
@@ -310,7 +365,9 @@ object WebMediaPlaybackController {
             AudioSessionEngine.getInstance(it).onUserPaused(PlaybackOwner.WEB_MEDIA)
         }
         Log.i(TAG, "[MEDIA_PAUSE_REQUESTED] User paused active WebView media")
-        pauseWebMediaElementsOnly(markUserPaused = true, markFocusPaused = false)
+        if (!dispatchDelegate("PAUSE")) {
+            pauseWebMediaElementsOnly(markUserPaused = true, markFocusPaused = false)
+        }
     }
 
     fun pauseWebMediaForSwitch() {
@@ -318,10 +375,13 @@ object WebMediaPlaybackController {
         isPausedByAudioFocus = false
         isMediaPlaying = false
         Log.i(TAG, "[MEDIA_PAUSE_SWITCH] Pausing WebView media due to internal player switch")
-        pauseWebMediaElementsOnly(markUserPaused = true, markFocusPaused = false)
+        if (!dispatchDelegate("PAUSE_SWITCH")) {
+            pauseWebMediaElementsOnly(markUserPaused = true, markFocusPaused = false)
+        }
     }
 
     fun stopWebMedia() {
+        val tabBeforeStop = activeTabId
         val wvToPause = getActiveWebView()
         isPausedByUser = true
         isPausedByAudioFocus = false
@@ -336,14 +396,33 @@ object WebMediaPlaybackController {
         appContext?.let {
             AudioSessionEngine.getInstance(it).onOwnerStopped(PlaybackOwner.WEB_MEDIA)
         }
-        pauseWebMediaElementsOnly(
-            markUserPaused = true,
-            markFocusPaused = false,
-            targetWebView = wvToPause
-        )
+        if (!dispatchDelegate("STOP", 0L, targetTabId = tabBeforeStop)) {
+            pauseWebMediaElementsOnly(
+                markUserPaused = true,
+                markFocusPaused = false,
+                targetWebView = wvToPause
+            )
+        }
+    }
+
+    fun skipWebMedia(next: Boolean, onPositionUpdated: ((Long) -> Unit)? = null) {
+        val cmd = if (next) "NEXT" else "PREVIOUS"
+        if (dispatchDelegate(cmd)) {
+            onPositionUpdated?.invoke(currentPositionMs)
+            return
+        }
+        seekWebMediaByDelta(if (next) 10_000L else -10_000L, onPositionUpdated)
     }
 
     fun seekWebMediaByDelta(deltaMs: Long, onPositionUpdated: ((Long) -> Unit)? = null) {
+        if (dispatchDelegate("SEEK_DELTA", deltaMs)) {
+            val next = (currentPositionMs + deltaMs).coerceAtLeast(0L).let { pos ->
+                if (durationMs > 0L) pos.coerceAtMost(durationMs) else pos
+            }
+            currentPositionMs = next
+            onPositionUpdated?.invoke(next)
+            return
+        }
         mainHandler.post {
             val wv = getActiveWebView()
             if (wv != null) {
@@ -379,10 +458,14 @@ object WebMediaPlaybackController {
     }
 
     fun seekWebMedia(posMs: Long) {
+        val clampedMs = posMs.coerceAtLeast(0L)
+        if (dispatchDelegate("SEEK", clampedMs)) {
+            currentPositionMs = clampedMs
+            return
+        }
         mainHandler.post {
             val wv = getActiveWebView()
             if (wv != null) {
-                val clampedMs = posMs.coerceAtLeast(0L)
                 val posSec = clampedMs / 1000.0
                 Log.i(TAG, "[MEDIA_SEEK_REQUESTED] Seeking to $posSec seconds in active WebView")
                 val js = """

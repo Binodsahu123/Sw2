@@ -6,6 +6,7 @@ import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.util.Log
@@ -23,14 +24,18 @@ class PictureInPictureManager(private val context: Context) {
         _isInPip.value = inPip
     }
 
-    fun enterPictureInPicture(activity: Activity?, isPlaying: Boolean): Boolean {
+    fun enterPictureInPicture(
+        activity: Activity?,
+        isPlaying: Boolean,
+        sourceRectHint: Rect? = null
+    ): Boolean {
         if (activity == null) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
-                val params = buildPipParams(isPlaying)
-                activity.enterPictureInPictureMode(params)
-                _isInPip.value = true
-                return true
+                val params = buildPipParams(isPlaying, sourceRectHint)
+                val entered = activity.enterPictureInPictureMode(params)
+                _isInPip.value = entered
+                return entered
             } catch (e: Exception) {
                 Log.e("PipManager", "Failed to enter Picture-In-Picture mode", e)
                 return false
@@ -40,9 +45,20 @@ class PictureInPictureManager(private val context: Context) {
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
-    fun buildPipParams(isPlaying: Boolean): PictureInPictureParams {
+    fun buildPipParams(
+        isPlaying: Boolean,
+        sourceRectHint: Rect? = null
+    ): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(Rational(16, 9))
+
+        if (sourceRectHint != null && !sourceRectHint.isEmpty) {
+            builder.setSourceRectHint(sourceRectHint)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setSeamlessResizeEnabled(true)
+            builder.setAutoEnterEnabled(false)
+        }
 
         val actions = mutableListOf<RemoteAction>()
 
@@ -89,10 +105,14 @@ class PictureInPictureManager(private val context: Context) {
         return builder.build()
     }
 
-    fun updatePipParams(activity: Activity?, isPlaying: Boolean) {
+    fun updatePipParams(
+        activity: Activity?,
+        isPlaying: Boolean,
+        sourceRectHint: Rect? = null
+    ) {
         if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && _isInPip.value) {
             try {
-                activity.setPictureInPictureParams(buildPipParams(isPlaying))
+                activity.setPictureInPictureParams(buildPipParams(isPlaying, sourceRectHint))
             } catch (e: Exception) {
                 Log.e("PipManager", "Error updating PiP params", e)
             }

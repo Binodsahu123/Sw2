@@ -3,23 +3,120 @@ package com.swift.browser.videoengine.youtube
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import com.swift.browser.adblockrustengine.webview.AdBlockWebViewHook
 import com.swift.browser.audioengine.WebMediaPlaybackController
+import com.swift.browser.cookieengine.CookieEngineApi
+import com.swift.browser.desktopengine.api.DesktopEngineProvider
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
+
+data class YouTubeLoadErrorState(
+    val url: String,
+    val isOffline: Boolean,
+    val reason: String,
+    val technicalCode: String,
+    val isRetrying: Boolean
+)
+
+/**
+ * Pure retry & offline cache-fallback policy preventing raw Chromium
+ * `"Web page not available"` (`ERR_CONNECTION_RESET`, etc.) screens.
+ */
+object YouTubeLoadErrorPolicy {
+    const val MAX_AUTO_RETRIES = 3
+
+    enum class Decision {
+        RETRY_NETWORK,
+        TRY_CACHE_FALLBACK,
+        SHOW_ERROR_UI
+    }
+
+    fun isIgnoredAbort(errorCode: Int, description: String?): Boolean {
+        val desc = description?.uppercase().orEmpty()
+        return desc.contains("ERR_ABORTED") ||
+            desc.contains("ERR_BLOCKED_BY_CLIENT") ||
+            errorCode == WebViewClient.ERROR_UNSAFE_RESOURCE
+    }
+
+    fun isTransientError(errorCode: Int, description: String?): Boolean {
+        if (errorCode in setOf(
+                WebViewClient.ERROR_UNKNOWN,
+                WebViewClient.ERROR_HOST_LOOKUP,
+                WebViewClient.ERROR_CONNECT,
+                WebViewClient.ERROR_IO,
+                WebViewClient.ERROR_TIMEOUT,
+                WebViewClient.ERROR_FAILED_SSL_HANDSHAKE,
+                WebViewClient.ERROR_PROXY_AUTHENTICATION,
+                WebViewClient.ERROR_TOO_MANY_REQUESTS
+            )
+        ) {
+            return true
+        }
+        val desc = description?.uppercase().orEmpty()
+        return desc.contains("ERR_CONNECTION_RESET") ||
+            desc.contains("ERR_CONNECTION_CLOSED") ||
+            desc.contains("ERR_CONNECTION_ABORTED") ||
+            desc.contains("ERR_NETWORK_CHANGED") ||
+            desc.contains("ERR_NAME_NOT_RESOLVED") ||
+            desc.contains("ERR_TIMED_OUT") ||
+            desc.contains("ERR_HTTP2_PROTOCOL_ERROR") ||
+            desc.contains("ERR_QUIC_PROTOCOL_ERROR") ||
+            desc.contains("ERR_SOCKET_NOT_CONNECTED") ||
+            desc.contains("HTTP_5")
+    }
+
+    fun decideNextStep(
+        errorCode: Int,
+        description: String?,
+        isOnline: Boolean,
+        attemptCount: Int,
+        triedCacheFallback: Boolean
+    ): Decision {
+        if (isOnline && isTransientError(errorCode, description) && attemptCount < MAX_AUTO_RETRIES) {
+            return Decision.RETRY_NETWORK
+        }
+        if (!triedCacheFallback) {
+            return Decision.TRY_CACHE_FALLBACK
+        }
+        return Decision.SHOW_ERROR_UI
+    }
+
+    fun retryDelayMs(attemptNumber: Int): Long = when (attemptNumber) {
+        1 -> 350L
+        2 -> 900L
+        else -> 1800L
+    }
+
+    fun friendlyMessage(errorCode: Int, description: String?, isOnline: Boolean): String {
+        if (!isOnline || description?.contains("ERR_INTERNET_DISCONNECTED", ignoreCase = true) == true) {
+            return "No internet connection"
+        }
+        if (isTransientError(errorCode, description)) {
+            return "Connection was interrupted"
+        }
+        return "Couldn't load YouTube right now"
+    }
+}
 
 /**
  * Configures Browse and Watch `WebView` instances for `:video-engine`'s dedicated YouTube Space:
@@ -67,14 +164,28 @@ object YouTubeAdBlockWebViewFactory {
         }
     }
 
-    /** Shared initialization for Browse & Watch YouTube WebViews with Brave AdBlock + Audio hooks. */
+    /**
+     * Shared initialization binding Browse & Watch WebViews to SwiftBrowser's Main Browser
+     * engines (`CookieEngineApi` default Chromium profile, `DesktopEngineProvider` mobile UA,
+     * shared HTTP disk cache, `AdBlockWebViewHook`, and `WebMediaPlaybackController`).
+     */
     @SuppressLint("SetJavaScriptEnabled")
     fun prepareWebView(
         context: Context,
         webView: WebView,
         tabId: String
     ) {
+        runCatching {
+            DesktopEngineProvider.api.configureWebViewSettings(webView, isDesktop = false)
+        }.onFailure {
+            Log.w(TAG, "DesktopEngineProvider UA config skipped for $tabId: ${it.message}")
+        }
         applyCommonSettings(webView)
+        runCatching {
+            CookieEngineApi.getInstance(context).setupNormalCookies(webView)
+        }.onFailure {
+            Log.w(TAG, "CookieEngineApi profile setup skipped for $tabId: ${it.message}")
+        }
         runCatching {
             AdBlockWebViewHook.setupWebView(context, webView, tabId)
         }.onFailure {
@@ -95,29 +206,59 @@ object YouTubeAdBlockWebViewFactory {
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            cacheMode = WebSettings.LOAD_DEFAULT
             useWideViewPort = true
             loadWithOverviewMode = true
-            allowFileAccess = false
-            allowContentAccess = false
+            allowFileAccess = true
+            allowContentAccess = true
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                safeBrowsingEnabled = true
+            }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.OFF_SCREEN_PRE_RASTER)) {
+                runCatching { WebSettingsCompat.setOffscreenPreRaster(this, true) }
+            }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) }
+        }
+        runCatching { webView.setLayerType(View.LAYER_TYPE_HARDWARE, null) }
         runCatching {
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
         }
     }
 
+    fun isNetworkOnline(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
     /**
-     * Thread-safe `WebViewClient` shared by both Browse & Watch WebViews.
-     * Stores [trackedDocUrl] in an [AtomicReference] updated solely from main-thread page lifecycle
-     * callbacks so `shouldInterceptRequest` NEVER calls `view?.url` on Chromium's background IO thread.
+     * Thread-safe `WebViewClient` shared by both Browse & Watch WebViews:
+     * - Stores [trackedDocUrl] in [AtomicReference] updated solely on main thread
+     * - Suppresses Chromium's `"Web page not available"` screen, auto-retries transient
+     *   mobile errors (`ERR_CONNECTION_RESET`, etc.), tries shared HTTP disk cache fallback,
+     *   and notifies [onLoadErrorStateChanged] for Youto-themed retry UI.
      */
     abstract class AdBlockedYouTubeWebViewClient(
         protected val context: Context,
         protected val tabId: String,
         initialUrl: String,
-        private val onBlockedAd: () -> Unit = {}
+        private val onBlockedAd: () -> Unit = {},
+        private val onLoadErrorStateChanged: (YouTubeLoadErrorState?) -> Unit = {}
     ) : WebViewClient() {
         private val trackedDocUrl = AtomicReference(initialUrl)
+        private var attachedWebView: WebView? = null
+        private var retryCount = 0
+        private var triedCacheFallback = false
+        private var retryInFlight = false
+        private var activeErrorOnCurrentLoad = false
+        private var lastFailedUrl = initialUrl
+        private var pendingRetryRunnable: Runnable? = null
 
         fun updateTrackedUrl(url: String?) {
             if (!url.isNullOrBlank() &&
@@ -129,6 +270,225 @@ object YouTubeAdBlockWebViewFactory {
         }
 
         fun currentTrackedUrl(): String = trackedDocUrl.get()
+
+        fun cancelPendingRetry() {
+            pendingRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingRetryRunnable = null
+        }
+
+        fun retryLoad(webView: WebView? = attachedWebView, resetCounters: Boolean = true) {
+            val wv = webView ?: attachedWebView ?: return
+            cancelPendingRetry()
+            if (resetCounters) {
+                retryCount = 0
+                triedCacheFallback = false
+            }
+            retryInFlight = true
+            activeErrorOnCurrentLoad = false
+            val target = lastFailedUrl.takeIf { it.startsWith("http", ignoreCase = true) }
+                ?: currentTrackedUrl().takeIf { it.startsWith("http", ignoreCase = true) }
+                ?: YouTubeLinks.HOME_URL
+            runCatching { wv.settings.cacheMode = WebSettings.LOAD_DEFAULT }
+            onLoadErrorStateChanged(
+                YouTubeLoadErrorState(
+                    url = target,
+                    isOffline = !isNetworkOnline(context),
+                    reason = "",
+                    technicalCode = "",
+                    isRetrying = true
+                )
+            )
+            wv.loadUrl(target)
+        }
+
+        protected fun onMainFrameLoadStarted(view: WebView?, url: String?) {
+            if (view != null) attachedWebView = view
+            cancelPendingRetry()
+            val wasRetry = retryInFlight
+            retryInFlight = false
+            activeErrorOnCurrentLoad = false
+            if (!url.isNullOrBlank() && url != "about:blank") {
+                if (!wasRetry && url != lastFailedUrl) {
+                    retryCount = 0
+                    triedCacheFallback = false
+                }
+                lastFailedUrl = url
+            }
+        }
+
+        protected fun onMainFrameLoadSucceeded(view: WebView?, url: String?, flushCookies: Boolean) {
+            if (view != null) attachedWebView = view
+            if (activeErrorOnCurrentLoad || url.isNullOrBlank() || url == "about:blank") {
+                return
+            }
+            cancelPendingRetry()
+            retryCount = 0
+            triedCacheFallback = false
+            runCatching { view?.settings?.cacheMode = WebSettings.LOAD_DEFAULT }
+            if (view != null && view.visibility != View.VISIBLE) {
+                view.visibility = View.VISIBLE
+            }
+            onLoadErrorStateChanged(null)
+            if (flushCookies) {
+                runCatching { CookieEngineApi.getInstance(context).flush() }
+            }
+        }
+
+        protected fun handleMainFrameError(
+            view: WebView?,
+            failingUrl: String?,
+            errorCode: Int,
+            description: String?
+        ) {
+            if (view != null) attachedWebView = view
+            val resolvedUrl = failingUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
+                ?: currentTrackedUrl().takeIf { it.startsWith("http", ignoreCase = true) }
+                ?: YouTubeLinks.HOME_URL
+            if (YouTubeLoadErrorPolicy.isIgnoredAbort(errorCode, description)) {
+                return
+            }
+            activeErrorOnCurrentLoad = true
+            lastFailedUrl = resolvedUrl
+            if (view != null && view.visibility == View.VISIBLE) {
+                view.visibility = View.INVISIBLE
+            }
+
+            val online = isNetworkOnline(context)
+            val decision = YouTubeLoadErrorPolicy.decideNextStep(
+                errorCode = errorCode,
+                description = description,
+                isOnline = online,
+                attemptCount = retryCount,
+                triedCacheFallback = triedCacheFallback
+            )
+            when (decision) {
+                YouTubeLoadErrorPolicy.Decision.RETRY_NETWORK -> {
+                    retryCount++
+                    val delayMs = YouTubeLoadErrorPolicy.retryDelayMs(retryCount)
+                    val targetWv = view ?: attachedWebView
+                    onLoadErrorStateChanged(
+                        YouTubeLoadErrorState(
+                            url = resolvedUrl,
+                            isOffline = false,
+                            reason = "",
+                            technicalCode = description.orEmpty(),
+                            isRetrying = true
+                        )
+                    )
+                    cancelPendingRetry()
+                    retryInFlight = true
+                    val runnable = Runnable {
+                        pendingRetryRunnable = null
+                        if (targetWv == null) return@Runnable
+                        runCatching { targetWv.settings.cacheMode = WebSettings.LOAD_DEFAULT }
+                        targetWv.loadUrl(resolvedUrl)
+                    }
+                    pendingRetryRunnable = runnable
+                    mainHandler.postDelayed(runnable, delayMs)
+                }
+                YouTubeLoadErrorPolicy.Decision.TRY_CACHE_FALLBACK -> {
+                    triedCacheFallback = true
+                    val targetWv = view ?: attachedWebView ?: return
+                    onLoadErrorStateChanged(
+                        YouTubeLoadErrorState(
+                            url = resolvedUrl,
+                            isOffline = !online,
+                            reason = "",
+                            technicalCode = description.orEmpty(),
+                            isRetrying = true
+                        )
+                    )
+                    cancelPendingRetry()
+                    retryInFlight = true
+                    val runnable = Runnable {
+                        pendingRetryRunnable = null
+                        runCatching { targetWv.settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK }
+                        targetWv.loadUrl(resolvedUrl)
+                    }
+                    pendingRetryRunnable = runnable
+                    mainHandler.post(runnable)
+                }
+                YouTubeLoadErrorPolicy.Decision.SHOW_ERROR_UI -> {
+                    runCatching { view?.settings?.cacheMode = WebSettings.LOAD_DEFAULT }
+                    onLoadErrorStateChanged(
+                        YouTubeLoadErrorState(
+                            url = resolvedUrl,
+                            isOffline = !online,
+                            reason = YouTubeLoadErrorPolicy.friendlyMessage(errorCode, description, online),
+                            technicalCode = description.orEmpty(),
+                            isRetrying = false
+                        )
+                    )
+                }
+            }
+        }
+
+        override fun onReceivedError(
+            view: WebView?,
+            request: WebResourceRequest?,
+            error: WebResourceError?
+        ) {
+            if (request != null && !request.isForMainFrame) return
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && error != null) {
+                error.errorCode
+            } else {
+                ERROR_UNKNOWN
+            }
+            val desc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && error != null) {
+                error.description?.toString()
+            } else {
+                null
+            }
+            handleMainFrameError(view, request?.url?.toString(), code, desc)
+        }
+
+        @Suppress("DEPRECATION")
+        @Deprecated("Deprecated in Java")
+        override fun onReceivedError(
+            view: WebView?,
+            errorCode: Int,
+            description: String?,
+            failingUrl: String?
+        ) {
+            handleMainFrameError(view, failingUrl, errorCode, description)
+        }
+
+        override fun onReceivedHttpError(
+            view: WebView?,
+            request: WebResourceRequest?,
+            errorResponse: WebResourceResponse?
+        ) {
+            if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 500) {
+                handleMainFrameError(
+                    view = view,
+                    failingUrl = request.url?.toString(),
+                    errorCode = ERROR_CONNECT,
+                    description = "HTTP_${errorResponse?.statusCode}"
+                )
+            }
+        }
+
+        override fun onRenderProcessGone(
+            view: WebView?,
+            detail: RenderProcessGoneDetail?
+        ): Boolean {
+            val crashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail != null) {
+                detail.didCrash()
+            } else {
+                true
+            }
+            Log.w(TAG, "WebView renderer gone for $tabId (didCrash=$crashed)")
+            onLoadErrorStateChanged(
+                YouTubeLoadErrorState(
+                    url = currentTrackedUrl(),
+                    isOffline = !isNetworkOnline(context),
+                    reason = "Page stopped responding",
+                    technicalCode = "RENDER_PROCESS_GONE",
+                    isRetrying = false
+                )
+            )
+            return true
+        }
 
         override fun shouldInterceptRequest(
             view: WebView?,
@@ -159,7 +519,8 @@ object YouTubeAdBlockWebViewFactory {
         tabId: String,
         onUrlChanged: (String) -> Unit,
         onWatchVideoRequested: (String) -> Unit,
-        onBlockedAd: () -> Unit = {}
+        onBlockedAd: () -> Unit = {},
+        onLoadErrorStateChanged: (YouTubeLoadErrorState?) -> Unit = {}
     ): AdBlockedYouTubeWebViewClient {
         prepareWebView(context, webView, tabId)
 
@@ -180,7 +541,8 @@ object YouTubeAdBlockWebViewFactory {
             context = context,
             tabId = tabId,
             initialUrl = YouTubeLinks.HOME_URL,
-            onBlockedAd = onBlockedAd
+            onBlockedAd = onBlockedAd,
+            onLoadErrorStateChanged = onLoadErrorStateChanged
         ) {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString().orEmpty()
@@ -196,7 +558,8 @@ object YouTubeAdBlockWebViewFactory {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                if (view != null && !url.isNullOrBlank()) {
+                onMainFrameLoadStarted(view, url)
+                if (view != null && !url.isNullOrBlank() && url != "about:blank") {
                     updateTrackedUrl(url)
                     runCatching { AdBlockWebViewHook.injectCosmeticsAndScriptlets(context, view, url, tabId) }
                     onUrlChanged(url)
@@ -205,7 +568,8 @@ object YouTubeAdBlockWebViewFactory {
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 super.onPageCommitVisible(view, url)
-                if (view != null && !url.isNullOrBlank()) {
+                onMainFrameLoadSucceeded(view, url, flushCookies = false)
+                if (view != null && !url.isNullOrBlank() && url != "about:blank") {
                     updateTrackedUrl(url)
                     runCatching { AdBlockWebViewHook.injectCosmeticsAndScriptlets(context, view, url, tabId) }
                     injectYouTubeBrowseScripts(context, view, url)
@@ -214,7 +578,8 @@ object YouTubeAdBlockWebViewFactory {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (view != null && !url.isNullOrBlank()) {
+                onMainFrameLoadSucceeded(view, url, flushCookies = true)
+                if (view != null && !url.isNullOrBlank() && url != "about:blank") {
                     updateTrackedUrl(url)
                     runCatching { AdBlockWebViewHook.injectCosmeticsAndScriptlets(context, view, url, tabId) }
                     injectYouTubeBrowseScripts(context, view, url)
@@ -224,7 +589,8 @@ object YouTubeAdBlockWebViewFactory {
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
-                if (view != null && !url.isNullOrBlank()) {
+                if (view != null && !url.isNullOrBlank() && url != "about:blank") {
+                    onMainFrameLoadSucceeded(view, url, flushCookies = false)
                     updateTrackedUrl(url)
                     runCatching { AdBlockWebViewHook.injectCosmeticsAndScriptlets(context, view, url, tabId) }
                     injectYouTubeBrowseScripts(context, view, url)
@@ -248,7 +614,8 @@ object YouTubeAdBlockWebViewFactory {
         onWatchUrlChanged: (String) -> Unit,
         onPanelOpenChanged: (Boolean) -> Unit,
         onPageReady: () -> Unit,
-        onQueueChanged: () -> Unit
+        onQueueChanged: () -> Unit,
+        onLoadErrorStateChanged: (YouTubeLoadErrorState?) -> Unit = {}
     ): AdBlockedYouTubeWebViewClient {
         prepareWebView(context, webView, tabId)
 
@@ -291,7 +658,8 @@ object YouTubeAdBlockWebViewFactory {
         val client = object : AdBlockedYouTubeWebViewClient(
             context = context,
             tabId = tabId,
-            initialUrl = initialWatchUrl
+            initialUrl = initialWatchUrl,
+            onLoadErrorStateChanged = onLoadErrorStateChanged
         ) {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val u = request?.url?.toString().orEmpty()
@@ -311,7 +679,8 @@ object YouTubeAdBlockWebViewFactory {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                if (view != null && !url.isNullOrBlank()) {
+                onMainFrameLoadStarted(view, url)
+                if (view != null && !url.isNullOrBlank() && url != "about:blank") {
                     updateTrackedUrl(url)
                     runCatching { AdBlockWebViewHook.injectCosmeticsAndScriptlets(context, view, url, tabId) }
                     syncWatchPlayerBlocking(view, isWatchBlockedProvider())
@@ -321,7 +690,8 @@ object YouTubeAdBlockWebViewFactory {
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 super.onPageCommitVisible(view, url)
-                if (view != null && !url.isNullOrBlank()) {
+                onMainFrameLoadSucceeded(view, url, flushCookies = false)
+                if (view != null && !url.isNullOrBlank() && url != "about:blank") {
                     updateTrackedUrl(url)
                     runCatching { AdBlockWebViewHook.injectCosmeticsAndScriptlets(context, view, url, tabId) }
                     injectWatchScripts(context, view, url, currentVideoIdProvider(), isWatchBlockedProvider())
@@ -330,7 +700,8 @@ object YouTubeAdBlockWebViewFactory {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (view != null && !url.isNullOrBlank()) {
+                onMainFrameLoadSucceeded(view, url, flushCookies = true)
+                if (view != null && !url.isNullOrBlank() && url != "about:blank") {
                     updateTrackedUrl(url)
                     runCatching { AdBlockWebViewHook.injectCosmeticsAndScriptlets(context, view, url, tabId) }
                     injectWatchScripts(context, view, url, currentVideoIdProvider(), isWatchBlockedProvider())
@@ -341,7 +712,8 @@ object YouTubeAdBlockWebViewFactory {
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
-                if (view != null && !url.isNullOrBlank()) {
+                if (view != null && !url.isNullOrBlank() && url != "about:blank") {
+                    onMainFrameLoadSucceeded(view, url, flushCookies = false)
                     updateTrackedUrl(url)
                     runCatching { AdBlockWebViewHook.injectCosmeticsAndScriptlets(context, view, url, tabId) }
                     injectWatchScripts(context, view, url, currentVideoIdProvider(), isWatchBlockedProvider())

@@ -208,4 +208,52 @@ class AudioPlaybackLifecycleRegressionTest {
         assertNull(shadowOf(notificationManager).getNotification(7753))
         playingController.destroy()
     }
+
+    @Test
+    fun commandDelegateRoutesPlayPauseSeekAndSkipWithoutWebView() {
+        val wv = WebView(app)
+        val commands = mutableListOf<Pair<String, Long>>()
+
+        WebMediaPlaybackController.registerWebView("yt-embed-1", wv)
+        WebMediaPlaybackController.registerCommandDelegate(
+            "yt-embed-1",
+            object : WebMediaPlaybackController.PlaybackCommandDelegate {
+                override fun onPlaybackCommand(tabId: String, command: String, valueMs: Long): Boolean {
+                    commands.add(command to valueMs)
+                    return true
+                }
+            }
+        )
+        WebMediaPlaybackController.updateMediaState(
+            tabId = "yt-embed-1",
+            webView = wv,
+            title = "Test Video",
+            playing = true,
+            url = "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+            posMs = 15_000L,
+            durMs = 120_000L
+        )
+
+        WebMediaPlaybackController.pauseWebMedia()
+        WebMediaPlaybackController.playWebMedia()
+        WebMediaPlaybackController.skipWebMedia(next = true)
+        WebMediaPlaybackController.skipWebMedia(next = false)
+        WebMediaPlaybackController.seekWebMedia(45_000L)
+        WebMediaPlaybackController.seekWebMediaByDelta(10_000L)
+        WebMediaPlaybackController.stopWebMedia()
+
+        assertEquals(
+            listOf(
+                "PAUSE" to 0L,
+                "PLAY" to 0L,
+                "NEXT" to 0L,
+                "PREVIOUS" to 0L,
+                "SEEK" to 45_000L,
+                "SEEK_DELTA" to 10_000L,
+                "STOP" to 0L
+            ),
+            commands
+        )
+        WebMediaPlaybackController.unregisterWebView("yt-embed-1")
+    }
 }

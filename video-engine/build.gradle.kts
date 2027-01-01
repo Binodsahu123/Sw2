@@ -53,6 +53,8 @@ dependencies {
     implementation(project(":notification-engine"))
     implementation(project(":audio-engine"))
     implementation(project(":adblock-rust-engine"))
+    implementation(project(":cookie-engine"))
+    implementation(project(":desktop-engine"))
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

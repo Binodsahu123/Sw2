@@ -3,14 +3,19 @@ package com.swift.browser.videoengine.youtube
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Dialog
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -23,8 +28,10 @@ import android.view.animation.DecelerateInterpolator
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.YouTubePlayerCallback
@@ -38,16 +45,17 @@ import kotlin.math.roundToInt
  * 1:1 Kotlin port of Youto's Browse + Dual-Player + Live Mini-Player + Fullscreen
  * UI stage (`MainActivity` YouTube chrome + `VideoOverlay.java`).
  *
- * Keeps SwiftBrowser's backend untouched (`YouTubeAdBlockWebViewFactory`,
+ * Keeps SwiftBrowser's backend connected (`YouTubeAdBlockWebViewFactory`,
  * `YouTubeDualPlayerController`, `YouTubePlayerView` v13.0.0, `YouTubePlayerSettingsBridge`,
- * `WatchRecovery`, `StartupRecovery`, `PictureInPictureManager`, `WebMediaPlaybackController`).
+ * `WatchRecovery`, `StartupRecovery`, `PictureInPictureManager`, `WebMediaPlaybackController`,
+ * `CookieEngineApi`, `DesktopEngineProvider`).
  */
 class YoutoSpaceRootView(
     context: Context,
     private val activity: Activity?,
-    private val lifecycleOwner: LifecycleOwner?,
-    private val onExitSpace: () -> Unit,
-    private val onControllerChanged: (YouTubeDualPlayerController?) -> Unit
+    private var lifecycleOwner: LifecycleOwner?,
+    private var onExitSpace: () -> Unit,
+    private var onControllerChanged: (YouTubeDualPlayerController?) -> Unit
 ) : FrameLayout(context) {
 
     companion object {
@@ -69,6 +77,17 @@ class YoutoSpaceRootView(
             })();
         """.trimIndent()
 
+        internal fun shouldShowMiniCard(
+            hasController: Boolean,
+            isMinimized: Boolean,
+            isFullscreen: Boolean,
+            inPip: Boolean,
+            currentBrowseUrl: String
+        ): Boolean = hasController && isMinimized && !isFullscreen && !inPip && !YouTubeLinks.isShorts(currentBrowseUrl)
+
+        internal fun computeBrowseBottomMarginDp(hasVisibleMiniCard: Boolean): Int =
+            if (hasVisibleMiniCard) 124 else 56
+
         private fun buildWatchStyleJs(dark: Boolean, watchFallback: Boolean, minimized: Boolean): String {
             val paletteCss = if (dark) {
                 "html{color-scheme:dark;--yt-spec-base-background:#0f0f0f;--yt-spec-text-primary:#f1f1f1;--yt-spec-text-secondary:#aaa}body,ytm-app,.page-container{background:#0f0f0f!important;color:#f1f1f1!important}"
@@ -86,12 +105,23 @@ class YoutoSpaceRootView(
             return """
                 (function(){
                   if(!document.documentElement)return;
-                  var s=document.getElementById('youto-mode');
-                  if(!s){s=document.createElement('style');s.id='youto-mode';document.documentElement.appendChild(s);}
-                  if(s.textContent!==$quotedCss)s.textContent=$quotedCss;
-                  window.__youtoWatchBlocked=$blockedVal;
-                  if($blockedVal){document.querySelectorAll('video,audio').forEach(function(v){try{v.muted=true;v.pause();}catch(_){}});}
-                  document.querySelectorAll('button,a,c3-material-button,ytm-button-renderer').forEach(function(e){if(/^\s*open app\s*$/i.test(e.textContent||''))e.style.display='none';});
+                  function apply(){
+                    var s=document.getElementById('youto-mode');
+                    if(!s){s=document.createElement('style');s.id='youto-mode';(document.head||document.documentElement).appendChild(s);}
+                    if(s.textContent!==$quotedCss)s.textContent=$quotedCss;
+                    window.__youtoWatchBlocked=$blockedVal;
+                    if($blockedVal){document.querySelectorAll('video,audio').forEach(function(v){try{v.muted=true;v.pause();}catch(_){}});}
+                    document.querySelectorAll('button,a,c3-material-button,ytm-button-renderer').forEach(function(e){if(/^\s*open app\s*$/i.test(e.textContent||''))e.style.display='none';});
+                  }
+                  apply();
+                  if(!window.__youtoWatchObserver){
+                    window.__youtoWatchObserver=true;
+                    var q=false;
+                    new MutationObserver(function(){
+                      if(q)return;q=true;
+                      setTimeout(function(){q=false;apply();},120);
+                    }).observe(document.documentElement,{childList:true,subtree:true});
+                  }
                 })();
             """.trimIndent()
         }
@@ -109,9 +139,14 @@ class YoutoSpaceRootView(
     private var controller: YouTubeDualPlayerController? = null
     private var isMinimized: Boolean = false
     private var wasFullscreen: Boolean = false
+    private var inPipMode: Boolean = false
+    private var suppressMiniForShorts: Boolean = false
+    private var wasPlayingBeforeShorts: Boolean = false
     private var currentBrowseUrl: String = YouTubeLinks.HOME_URL
     private var lastSyncedVideoId: String = ""
     private var lastAutoAdvancedVideoId: String = ""
+    private var pipReceiverRegistered: Boolean = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var activeDialog: Dialog? = null
     private val fullscreenWindow: YoutoFullscreenWindow? = activity?.let { YoutoFullscreenWindow(it) }
@@ -121,6 +156,7 @@ class YoutoSpaceRootView(
     private val browseTouchHost: FrameLayout
     val browseWebView: YouTubeAdBlockWebViewFactory.YouTubeSpaceWebView
     private var browseClient: YouTubeAdBlockWebViewFactory.AdBlockedYouTubeWebViewClient? = null
+    private var browseErrorOverlay: YoutoErrorOverlay
     private val browseNavBar: YoutoBottomNavBar
 
     // --- Layer 1: Expanded Dual-Player Layer ---
@@ -133,10 +169,57 @@ class YoutoSpaceRootView(
     private val watchSurface = FrameLayout(context)
     private val watchTouchHost: WatchScrollHost
     private var watchWebView: YouTubeAdBlockWebViewFactory.YouTubeSpaceWebView? = null
+    private var watchClient: YouTubeAdBlockWebViewFactory.AdBlockedYouTubeWebViewClient? = null
+    private var watchErrorOverlay: YoutoErrorOverlay
     private val restrictionStrip = LinearLayout(context)
     private val restrictionText = TextView(context)
     private val restrictionRetryBtn = TextView(context)
     private val watchNav: YoutoBottomNavBar
+
+    private val pipHostHandler = object : YouTubeSpacePipBridge.PipHostHandler {
+        override fun canAutoEnterPip(): Boolean {
+            val ctrl = controller ?: return false
+            return ctrl.isPlaying && !isMinimized
+        }
+
+        override fun enterPipFromLeaveHint(activity: Activity): Boolean {
+            val ctrl = controller ?: return false
+            val entered = ctrl.enterPip(activity, buildPipSourceRect())
+            if (entered) {
+                inPipMode = true
+                syncSurfaceMode()
+            }
+            return entered
+        }
+
+        override fun onPipModeChanged(inPip: Boolean, activity: Activity?) {
+            inPipMode = inPip
+            if (!inPip) {
+                controller?.onPipExited()
+            } else {
+                controller?.updatePipParams(activity, buildPipSourceRect())
+            }
+            syncSurfaceMode()
+        }
+    }
+
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                "ACTION_MEDIA_PLAY_PAUSE" -> {
+                    val ctrl = controller ?: return
+                    ctrl.togglePlayPause()
+                    if (inPipMode) {
+                        ctrl.updatePipParams(activity, buildPipSourceRect())
+                    }
+                    syncControllerState()
+                }
+                "ACTION_MEDIA_NEXT" -> {
+                    controller?.triggerNext()
+                }
+            }
+        }
+    }
 
     // Watch shortcut strip scroll collapse state (48dp -> 0dp matching WatchPageLayout)
     private var shortcutOffsetPx = 0f
@@ -174,8 +257,22 @@ class YoutoSpaceRootView(
                 return super.dispatchTouchEvent(ev)
             }
         }
-        browseTouchHost.addView(browseWebView, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        browseTouchHost.addView(
+            browseWebView,
+            LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                bottomMargin = dp(computeBrowseBottomMarginDp(hasVisibleMiniCard = false))
+            }
+        )
+        browseErrorOverlay = YoutoErrorOverlay {
+            browseClient?.retryLoad(browseWebView, resetCounters = true)
+        }
         browseContainer.addView(browseTouchHost, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        browseContainer.addView(
+            browseErrorOverlay,
+            LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                bottomMargin = dp(computeBrowseBottomMarginDp(hasVisibleMiniCard = false))
+            }
+        )
         browseContainer.addView(browseNavBar, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56), Gravity.BOTTOM))
         addView(browseContainer, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
@@ -184,21 +281,13 @@ class YoutoSpaceRootView(
             webView = browseWebView,
             tabId = "yt_space_browse",
             onUrlChanged = { url ->
-                currentBrowseUrl = url
-                val sec = YouTubeLinks.sectionOf(url)
-                val idx = when {
-                    YouTubeLinks.isShorts(url) -> 1
-                    sec == "home" -> 0
-                    sec == "shorts" -> 1
-                    sec == "subscriptions" -> 2
-                    sec == "you" -> 3
-                    else -> -1
-                }
-                browseNavBar.select(idx)
-                injectSiteTabsSuppression()
+                handleBrowseUrlUpdated(url)
             },
             onWatchVideoRequested = { watchUrl ->
                 openVideo(watchUrl)
+            },
+            onLoadErrorStateChanged = { errState ->
+                browseErrorOverlay.render(errState)
             }
         )
         browseWebView.webChromeClient = object : android.webkit.WebChromeClient() {
@@ -231,11 +320,17 @@ class YoutoSpaceRootView(
                 override fun seek(seconds: Float) { controller?.seekTo(seconds) }
                 override fun previous() { controller?.previous() }
                 override fun next() { controller?.triggerNext() }
-                override fun floating() { controller?.enterPip(activity) }
+                override fun floating() {
+                    val ctrl = controller ?: return
+                    if (ctrl.enterPip(activity, buildPipSourceRect())) {
+                        inPipMode = true
+                        syncSurfaceMode()
+                    }
+                }
                 override fun listening() {
                     val ctrl = controller ?: return
-                    ctrl.toggleBackgroundListening()
-                    val msg = if (ctrl.backgroundListeningEnabled) "Background audio active" else "Background audio paused"
+                    val backgrounded = ctrl.activateBackgroundAudioMode(activity)
+                    val msg = if (backgrounded) "Background audio running" else "Background audio enabled"
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
                 override fun repeat() { controller?.toggleRepeat() }
@@ -266,6 +361,10 @@ class YoutoSpaceRootView(
             bottomMargin = dp(56)
         }
         watchSurface.addView(watchTouchHost, watchHostLp)
+        watchErrorOverlay = YoutoErrorOverlay {
+            watchClient?.retryLoad(watchWebView, resetCounters = true)
+        }
+        watchSurface.addView(watchErrorOverlay, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         // Subtle Youto-themed restriction strip (shown only when restrictionNotice != null)
         restrictionStrip.apply {
@@ -414,6 +513,147 @@ class YoutoSpaceRootView(
         wv.evaluateJavascript(buildWatchStyleJs(theme.dark, ctrl.watchFallback, isMinimized), null)
     }
 
+    fun activeController(): YouTubeDualPlayerController? = controller
+
+    fun rebindHost(
+        newLifecycleOwner: LifecycleOwner?,
+        newOnExitSpace: () -> Unit,
+        newOnControllerChanged: (YouTubeDualPlayerController?) -> Unit
+    ) {
+        if (this.lifecycleOwner !== newLifecycleOwner) {
+            embedPlayerView?.let { pv ->
+                runCatching { this.lifecycleOwner?.lifecycle?.removeObserver(pv) }
+                runCatching { newLifecycleOwner?.lifecycle?.addObserver(pv) }
+            }
+            this.lifecycleOwner = newLifecycleOwner
+        }
+        this.onExitSpace = newOnExitSpace
+        this.onControllerChanged = newOnControllerChanged
+        runCatching { browseWebView.onResume() }
+        if (browseErrorOverlay.visibility != View.VISIBLE && browseWebView.visibility != View.VISIBLE) {
+            browseWebView.visibility = View.VISIBLE
+        }
+        newOnControllerChanged(controller)
+        syncSurfaceMode()
+        syncControllerState()
+    }
+
+    fun onDetachedFromSpaceScreen() {
+        activeDialog?.dismiss()
+        activeDialog = null
+        YouTubeSpacePipBridge.unregisterHandler(pipHostHandler)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        YouTubeSpacePipBridge.registerHandler(pipHostHandler)
+        registerPipReceiverIfNeeded()
+        registerNetworkRecoveryCallback()
+    }
+
+    override fun onDetachedFromWindow() {
+        YouTubeSpacePipBridge.unregisterHandler(pipHostHandler)
+        unregisterPipReceiver()
+        unregisterNetworkRecoveryCallback()
+        super.onDetachedFromWindow()
+    }
+
+    private fun registerPipReceiverIfNeeded() {
+        if (pipReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction("ACTION_MEDIA_PLAY_PAUSE")
+            addAction("ACTION_MEDIA_NEXT")
+        }
+        runCatching {
+            ContextCompat.registerReceiver(context, pipActionReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            pipReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterPipReceiver() {
+        if (!pipReceiverRegistered) return
+        pipReceiverRegistered = false
+        runCatching { context.unregisterReceiver(pipActionReceiver) }
+    }
+
+    private fun registerNetworkRecoveryCallback() {
+        if (networkCallback != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                handler.post {
+                    if (browseErrorOverlay.visibility == View.VISIBLE) {
+                        browseClient?.retryLoad(browseWebView, resetCounters = true)
+                    }
+                    if (watchErrorOverlay.visibility == View.VISIBLE) {
+                        watchClient?.retryLoad(watchWebView, resetCounters = true)
+                    }
+                }
+            }
+        }
+        networkCallback = cb
+        runCatching { cm.registerDefaultNetworkCallback(cb) }.onFailure {
+            networkCallback = null
+        }
+    }
+
+    private fun unregisterNetworkRecoveryCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+
+    private fun buildPipSourceRect(): Rect? {
+        val targetView = if (controller?.watchFallback == true) watchSurface else compactSurface
+        if (!targetView.isShown) return null
+        val rect = Rect()
+        return if (targetView.getGlobalVisibleRect(rect) && !rect.isEmpty) rect else null
+    }
+
+    internal fun handleBrowseUrlUpdated(url: String) {
+        currentBrowseUrl = url
+        val sec = YouTubeLinks.sectionOf(url)
+        val idx = when {
+            YouTubeLinks.isShorts(url) -> 1
+            sec == "home" -> 0
+            sec == "shorts" -> 1
+            sec == "subscriptions" -> 2
+            sec == "you" -> 3
+            else -> -1
+        }
+        browseNavBar.select(idx)
+        injectSiteTabsSuppression()
+
+        val inShorts = YouTubeLinks.isShorts(url)
+        if (inShorts && !suppressMiniForShorts) {
+            suppressMiniForShorts = true
+            val ctrl = controller
+            if (ctrl != null && isMinimized) {
+                if (ctrl.isPlaying) {
+                    wasPlayingBeforeShorts = true
+                    ctrl.pausePlayback(byUser = false)
+                } else {
+                    wasPlayingBeforeShorts = false
+                }
+            }
+            syncSurfaceMode()
+        } else if (!inShorts && suppressMiniForShorts) {
+            suppressMiniForShorts = false
+            val ctrl = controller
+            if (ctrl != null && isMinimized) {
+                browseWebView.evaluateJavascript(YouTubeAdBlockWebViewFactory.shortPreparePauseScript(), null)
+                if (wasPlayingBeforeShorts && !ctrl.isPlaying) {
+                    wasPlayingBeforeShorts = false
+                    ctrl.resumePlayback()
+                } else {
+                    wasPlayingBeforeShorts = false
+                }
+            }
+            syncSurfaceMode()
+        }
+    }
+
     fun navigateBrowseSection(targetUrl: String) {
         val prevShorts = YouTubeLinks.isShorts(currentBrowseUrl)
         val section = YouTubeLinks.sectionOf(targetUrl)
@@ -426,15 +666,7 @@ class YoutoSpaceRootView(
                 browseClient?.updateTrackedUrl(targetUrl)
                 browseWebView.loadUrl(targetUrl)
             } else {
-                currentBrowseUrl = targetUrl
-                val idx = when (section) {
-                    "home" -> 0
-                    "shorts" -> 1
-                    "subscriptions" -> 2
-                    "you" -> 3
-                    else -> -1
-                }
-                browseNavBar.select(idx)
+                handleBrowseUrlUpdated(targetUrl)
             }
             if (section == "shorts") {
                 handler.postDelayed({
@@ -490,8 +722,12 @@ class YoutoSpaceRootView(
         )
         controller = fresh
         isMinimized = false
+        inPipMode = false
+        suppressMiniForShorts = false
+        wasPlayingBeforeShorts = false
         lastSyncedVideoId = ""
         lastAutoAdvancedVideoId = ""
+        watchErrorOverlay.render(null)
 
         val playerView = YouTubePlayerView(context).apply {
             enableAutomaticInitialization = false
@@ -507,7 +743,7 @@ class YoutoSpaceRootView(
         val watchWv = YouTubeAdBlockWebViewFactory.YouTubeSpaceWebView(context).apply {
             setBackgroundColor(theme.bg)
         }
-        val watchClient = YouTubeAdBlockWebViewFactory.configureWatchWebView(
+        val client = YouTubeAdBlockWebViewFactory.configureWatchWebView(
             context = context,
             webView = watchWv,
             tabId = fresh.watchTabId,
@@ -524,8 +760,12 @@ class YoutoSpaceRootView(
                 fresh.onWatchPageReady()
                 applyWatchPageStyling()
             },
-            onQueueChanged = { fresh.prefetchNextCandidate() }
+            onQueueChanged = { fresh.prefetchNextCandidate() },
+            onLoadErrorStateChanged = { errState ->
+                watchErrorOverlay.render(errState)
+            }
         )
+        watchClient = client
         watchWv.webChromeClient = object : android.webkit.WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 if (newProgress >= 15) {
@@ -533,7 +773,7 @@ class YoutoSpaceRootView(
                 }
             }
         }
-        fresh.attachWatchWebView(watchWv, watchClient)
+        fresh.attachWatchWebView(watchWv, client)
         watchWv.loadUrl(fresh.watchUrl)
         watchWebView = watchWv
         watchTouchHost.removeAllViews()
@@ -550,6 +790,8 @@ class YoutoSpaceRootView(
     fun expandPlayer() {
         val ctrl = controller ?: return
         isMinimized = false
+        suppressMiniForShorts = false
+        wasPlayingBeforeShorts = false
         syncSurfaceMode()
         syncControllerState()
         if (ctrl.isPlaying) {
@@ -564,6 +806,8 @@ class YoutoSpaceRootView(
             ctrl.toggleFullscreen()
         }
         isMinimized = true
+        suppressMiniForShorts = YouTubeLinks.isShorts(currentBrowseUrl)
+        wasPlayingBeforeShorts = false
         restoreDraggedWatchLayer(animated = false)
         syncSurfaceMode()
         syncControllerState()
@@ -579,6 +823,9 @@ class YoutoSpaceRootView(
         fullscreenViewport.clearVideo()
         fullscreenViewport.visibility = View.GONE
         wasFullscreen = false
+        inPipMode = false
+        suppressMiniForShorts = false
+        wasPlayingBeforeShorts = false
 
         val oldCtrl = controller
         controller = null
@@ -588,6 +835,8 @@ class YoutoSpaceRootView(
 
         controls.release()
         controls.setOverlayEnabled(false)
+        watchErrorOverlay.render(null)
+        browseContainer.visibility = View.VISIBLE
         watchLayer.visibility = View.GONE
         miniCard.visibility = View.GONE
         browseNavBar.visibility = View.VISIBLE
@@ -600,6 +849,8 @@ class YoutoSpaceRootView(
         embedPlayerView = null
         compactSurface.removeAllViews()
 
+        watchClient?.cancelPendingRetry()
+        watchClient = null
         watchWebView?.let { wv ->
             wv.stopLoading()
             wv.destroy()
@@ -618,13 +869,77 @@ class YoutoSpaceRootView(
     fun destroyAll() {
         handler.removeCallbacksAndMessages(null)
         shortcutAnim?.cancel()
+        YouTubeSpacePipBridge.unregisterHandler(pipHostHandler)
+        unregisterPipReceiver()
+        unregisterNetworkRecoveryCallback()
+        browseClient?.cancelPendingRetry()
         closePlayer()
         browseWebView.stopLoading()
         browseWebView.destroy()
     }
 
     private fun syncSurfaceMode() {
-        val ctrl = controller ?: return
+        val ctrl = controller
+        if (ctrl == null) {
+            browseContainer.visibility = View.VISIBLE
+            watchLayer.visibility = View.GONE
+            miniCard.visibility = View.GONE
+            browseNavBar.visibility = View.VISIBLE
+            updateBrowseWebMargin(hasMini = false)
+            return
+        }
+        if (inPipMode) {
+            if (wasFullscreen) {
+                wasFullscreen = false
+                fullscreenViewport.clearVideo()
+                fullscreenViewport.visibility = View.GONE
+                fullscreenWindow?.exit()
+            }
+            browseContainer.visibility = View.GONE
+            miniCard.visibility = View.GONE
+            header.visibility = View.GONE
+            controls.visibility = View.GONE
+            controls.setOverlayEnabled(false)
+            controls.transportOverlay().visibility = View.GONE
+            watchNav.visibility = View.GONE
+            restrictionStrip.visibility = View.GONE
+            watchLayer.visibility = View.VISIBLE
+            expanded.visibility = View.VISIBLE
+            if (!ctrl.watchFallback) {
+                reparent(
+                    compactSurface,
+                    expanded,
+                    1,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                )
+                compactSurface.visibility = View.VISIBLE
+                watchSurface.visibility = View.GONE
+            } else {
+                compactSurface.visibility = View.GONE
+                watchSurface.visibility = View.VISIBLE
+                (watchSurface.layoutParams as? LinearLayout.LayoutParams)?.let {
+                    it.height = ViewGroup.LayoutParams.MATCH_PARENT
+                    it.weight = 0f
+                    watchSurface.layoutParams = it
+                }
+                applyWatchPageStyling()
+            }
+            return
+        }
+
+        // Restore non-PiP chrome sizing
+        browseContainer.visibility = View.VISIBLE
+        watchSurface.visibility = View.VISIBLE
+        (watchSurface.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            if (lp.height != 0 || lp.weight != 1f) {
+                lp.height = 0
+                lp.weight = 1f
+                watchSurface.layoutParams = lp
+            }
+        }
+        watchNav.visibility = View.VISIBLE
+        controls.visibility = View.VISIBLE
+
         val fullscreenNow = ctrl.isFullscreen
         if (fullscreenNow) {
             wasFullscreen = true
@@ -658,12 +973,24 @@ class YoutoSpaceRootView(
         }
 
         if (isMinimized) {
+            val showMini = shouldShowMiniCard(
+                hasController = true,
+                isMinimized = true,
+                isFullscreen = fullscreenNow,
+                inPip = inPipMode,
+                currentBrowseUrl = currentBrowseUrl
+            )
             controls.setFullscreenControls(false)
             controls.setOverlayEnabled(false)
             controls.transportOverlay().visibility = View.GONE
             watchLayer.visibility = View.GONE
             browseNavBar.visibility = View.VISIBLE
-            updateBrowseWebMargin(hasMini = true)
+            updateBrowseWebMargin(hasMini = showMini)
+
+            if (!showMini) {
+                miniCard.visibility = View.GONE
+                return
+            }
 
             if (!ctrl.watchFallback) {
                 miniFallbackThumb.visibility = View.GONE
@@ -704,13 +1031,25 @@ class YoutoSpaceRootView(
     }
 
     private fun updateBrowseWebMargin(hasMini: Boolean) {
-        val lp = browseWebView.layoutParams as? LayoutParams ?: return
-        val targetBottom = if (hasMini) dp(124) else 0
-        if (lp.bottomMargin != targetBottom) {
+        val targetBottom = dp(computeBrowseBottomMarginDp(hasMini))
+        val lp = browseWebView.layoutParams as? LayoutParams
+        if (lp != null && lp.bottomMargin != targetBottom) {
             lp.bottomMargin = targetBottom
             browseWebView.layoutParams = lp
         }
+        val errLp = browseErrorOverlay.layoutParams as? LayoutParams
+        if (errLp != null && errLp.bottomMargin != targetBottom) {
+            errLp.bottomMargin = targetBottom
+            browseErrorOverlay.layoutParams = errLp
+        }
     }
+
+    internal fun browseBottomMarginPx(): Int =
+        (browseWebView.layoutParams as? LayoutParams)?.bottomMargin ?: 0
+
+    internal fun isMiniCardVisible(): Boolean = miniCard.visibility == View.VISIBLE
+
+    internal fun isBrowseErrorVisible(): Boolean = browseErrorOverlay.visibility == View.VISIBLE
 
     fun syncControllerState() {
         val ctrl = controller ?: return
@@ -777,7 +1116,7 @@ class YoutoSpaceRootView(
             miniPlayingState = ctrl.isPlaying
             miniToggle.removeAllViews()
             miniToggle.addView(
-                YoutoLineIcon(context, if (ctrl.isPlaying) "pause" else "play", theme.fg, false),
+                YoutoLineIcon(context, if (ctrl.isPlaying) "pause" else "play", -1, false),
                 LayoutParams(dp(24), dp(24), Gravity.CENTER)
             )
             miniToggle.contentDescription = if (ctrl.isPlaying) "Pause video" else "Play video"
@@ -840,7 +1179,14 @@ class YoutoSpaceRootView(
                 fullscreenViewport.setFillMode(fillScreen)
             },
             YoutoBottomSheets.SettingsRowItem("pip", "Picture-in-picture") {
-                ctrl.enterPip(act)
+                if (ctrl.enterPip(act, buildPipSourceRect())) {
+                    inPipMode = true
+                    syncSurfaceMode()
+                }
+            },
+            YoutoBottomSheets.SettingsRowItem("headphones", "Background play \u00b7 ${if (ctrl.backgroundListeningEnabled) "On" else "Off"}") {
+                ctrl.toggleBackgroundListening()
+                openSettingsSheet()
             },
             YoutoBottomSheets.SettingsRowItem("headphones", "Audio track") {
                 openAudioTracksSheet()
@@ -1140,4 +1486,86 @@ class YoutoSpaceRootView(
     }
 
     private fun dp(value: Int): Int = YoutoTheme.dp(context, value)
+
+    /** Dark Youto-styled retry & loading overlay hiding raw Chromium error screens. */
+    private inner class YoutoErrorOverlay(
+        onRetryClick: () -> Unit
+    ) : FrameLayout(context) {
+        private val column = LinearLayout(context)
+        private val progress = ProgressBar(context)
+        private val titleText = TextView(context)
+        private val detailText = TextView(context)
+        private val retryBtn = TextView(context)
+
+        init {
+            setBackgroundColor(theme.bg)
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+
+            column.orientation = LinearLayout.VERTICAL
+            column.gravity = Gravity.CENTER
+            column.setPadding(dp(28), dp(24), dp(28), dp(24))
+
+            progress.isIndeterminate = true
+            val spinnerLp = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+                bottomMargin = dp(12)
+            }
+            column.addView(progress, spinnerLp)
+
+            titleText.apply {
+                setTextColor(theme.fg)
+                textSize = 15f
+                gravity = Gravity.CENTER
+                maxLines = 2
+            }
+            column.addView(titleText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+            detailText.apply {
+                setTextColor(theme.muted)
+                textSize = 12f
+                gravity = Gravity.CENTER
+                maxLines = 2
+                setPadding(0, dp(6), 0, dp(16))
+            }
+            column.addView(detailText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+            retryBtn.apply {
+                text = "Retry"
+                setTextColor(if (theme.dark) -1 else -16777216)
+                textSize = 13f
+                setPadding(dp(22), dp(10), dp(22), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(theme.card)
+                    cornerRadius = dp(20).toFloat()
+                    setStroke(dp(1), theme.border)
+                }
+                setOnClickListener { onRetryClick() }
+            }
+            column.addView(retryBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+            addView(column, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        }
+
+        fun render(state: YouTubeLoadErrorState?) {
+            if (state == null) {
+                visibility = View.GONE
+                return
+            }
+            visibility = View.VISIBLE
+            bringToFront()
+            if (state.isRetrying) {
+                progress.visibility = View.VISIBLE
+                titleText.text = "Connecting..."
+                detailText.visibility = View.GONE
+                retryBtn.visibility = View.GONE
+            } else {
+                progress.visibility = View.GONE
+                titleText.text = state.reason.ifBlank { "Couldn't open this page" }
+                detailText.text = if (state.isOffline) "Turn on Wi-Fi or mobile data" else "Check your network or try again"
+                detailText.visibility = View.VISIBLE
+                retryBtn.visibility = View.VISIBLE
+            }
+        }
+    }
 }
