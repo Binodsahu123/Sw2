@@ -486,7 +486,7 @@ class YoutoSpaceRootView(
         val fresh = YouTubeDualPlayerController(
             context = context,
             initialWatchUrl = watchUrl,
-            onClosed = { closePlayer() }
+            onCloseOverlay = { closePlayer() }
         )
         controller = fresh
         isMinimized = false
