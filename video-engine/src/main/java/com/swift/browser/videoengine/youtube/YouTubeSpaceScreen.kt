@@ -3,7 +3,6 @@ package com.swift.browser.videoengine.youtube
 import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -25,10 +24,10 @@ import java.util.UUID
 
 /**
  * Dedicated YouTube Space inside Video Center (`:video-engine`).
- * Keeps main SwiftBrowser tabs untouched while offering the full Youto experience:
+ * Keeps main SwiftBrowser tabs isolated while delivering the Youto architecture:
  * - Browsing WebView (`https://m.youtube.com/`) with Brave AdBlock + Youto feed/Shorts shields
- * - Youto 4-tab Bottom Bar (`Home`, `Shorts`, `Subscriptions`, `You`)
- * - Dual-Player Overlay (Embed + Automatic Watch Fallback + Mini-Player)
+ * - Youto 4-tab Bottom Bar (`Home`, `Shorts`, `Subscriptions`, `You`) with smooth SPA transitions
+ * - Dual-Player Controller (`YouTubePlayerView` + automatic Watch `PlaybackWebView` fallback + Mini-Player)
  */
 @Composable
 fun YouTubeSpaceScreen(
@@ -37,32 +36,64 @@ fun YouTubeSpaceScreen(
     val context = LocalContext.current
     val browseTabId = remember { "yt_browse_${UUID.randomUUID().toString().take(8)}" }
     var browseWebView by remember { mutableStateOf<WebView?>(null) }
+    var browseClient by remember { mutableStateOf<YouTubeAdBlockWebViewFactory.AdBlockedYouTubeWebViewClient?>(null) }
     var currentUrl by remember { mutableStateOf(YouTubeLinks.HOME_URL) }
     var activeSection by remember { mutableStateOf("home") }
     var blockedAdsCount by remember { mutableIntStateOf(0) }
 
-    var activeWatchUrl by remember { mutableStateOf<String?>(null) }
+    var activeController by remember { mutableStateOf<YouTubeDualPlayerController?>(null) }
     var isPlayerMinimized by remember { mutableStateOf(false) }
 
+    fun openWatchOverlay(url: String) {
+        val prevShorts = YouTubeLinks.isShorts(currentUrl)
+        if (prevShorts) {
+            browseWebView?.evaluateJavascript(YouTubeAdBlockWebViewFactory.shortPreparePauseScript(), null)
+        } else {
+            browseWebView?.evaluateJavascript(
+                "document.querySelectorAll('video,audio').forEach(function(m){try{if(!m.paused)m.pause();}catch(_){}});",
+                null
+            )
+        }
+        val existing = activeController
+        if (existing != null) {
+            existing.openVideo(url, pushHistory = true)
+        } else {
+            activeController = YouTubeDualPlayerController(
+                context = context,
+                initialWatchUrl = url,
+                onCloseOverlay = {
+                    activeController = null
+                    isPlayerMinimized = false
+                    if (YouTubeLinks.isShorts(currentUrl)) {
+                        browseWebView?.evaluateJavascript(YouTubeAdBlockWebViewFactory.shortResumeScript(), null)
+                    }
+                }
+            )
+        }
+        isPlayerMinimized = false
+    }
+
     BackHandler(enabled = true) {
+        val ctrl = activeController
         when {
-            activeWatchUrl != null && !isPlayerMinimized -> {
-                isPlayerMinimized = true
-            }
-            browseWebView?.canGoBack() == true -> {
-                browseWebView?.goBack()
-            }
-            else -> {
-                onBack()
-            }
+            ctrl != null && ctrl.isFullscreen -> ctrl.toggleFullscreen()
+            ctrl != null && !isPlayerMinimized -> isPlayerMinimized = true
+            browseWebView?.canGoBack() == true -> browseWebView?.goBack()
+            else -> onBack()
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            WebMediaPlaybackController.unregisterWebView(browseTabId)
-            browseWebView?.stopLoading()
-            browseWebView?.destroy()
+            activeController?.release()
+            activeController = null
+            runCatching { WebMediaPlaybackController.unregisterWebView(browseTabId) }
+            browseWebView?.let { wv ->
+                runCatching {
+                    wv.stopLoading()
+                    wv.destroy()
+                }
+            }
         }
     }
 
@@ -123,13 +154,19 @@ fun YouTubeSpaceScreen(
             }
         },
         bottomBar = {
-            if (activeWatchUrl == null || isPlayerMinimized) {
+            if (activeController == null || isPlayerMinimized) {
                 YouTubeBottomPivotBar(
                     activeSection = activeSection,
                     onSelectSection = { section ->
+                        if (activeSection == "shorts" && section != "shorts") {
+                            browseWebView?.evaluateJavascript(YouTubeAdBlockWebViewFactory.shortPreparePauseScript(), null)
+                        }
                         activeSection = section
                         val script = YouTubeLinks.pivotScript(section)
                         browseWebView?.evaluateJavascript(script, null)
+                        if (section == "shorts") {
+                            browseWebView?.evaluateJavascript(YouTubeAdBlockWebViewFactory.shortResumeScript(), null)
+                        }
                     }
                 )
             }
@@ -141,15 +178,15 @@ fun YouTubeSpaceScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            // 1. Browsing WebView (`m.youtube.com`)
+            // 1. Primary Browsing WebView (`m.youtube.com`)
             AndroidView(
                 factory = { ctx ->
-                    YouTubeWebViewFactory.YouTubeSpaceWebView(ctx).apply {
+                    YouTubeAdBlockWebViewFactory.YouTubeSpaceWebView(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                        YouTubeWebViewFactory.configureBrowseWebView(
+                        val client = YouTubeAdBlockWebViewFactory.configureBrowseWebView(
                             context = ctx,
                             webView = this,
                             tabId = browseTabId,
@@ -159,25 +196,24 @@ fun YouTubeSpaceScreen(
                                 if (sec.isNotEmpty()) activeSection = sec
                             },
                             onWatchVideoRequested = { watchUrl ->
-                                browseWebView?.evaluateJavascript(
-                                    "document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();}catch(_){}});",
-                                    null
-                                )
-                                activeWatchUrl = watchUrl
-                                isPlayerMinimized = false
+                                openWatchOverlay(watchUrl)
                             },
-                            onBlockedAd = { blockedAdsCount++ }
+                            onBlockedAd = {
+                                blockedAdsCount++
+                            }
                         )
+                        browseClient = client
                         browseWebView = this
+                        client.updateTrackedUrl(YouTubeLinks.HOME_URL)
                         loadUrl(YouTubeLinks.HOME_URL)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
 
-            // 2. Dual-Player Overlay (Expanded or Minimized Mini-Player)
-            val watchUrl = activeWatchUrl
-            if (watchUrl != null) {
+            // 2. Dual-Player Overlay (Expanded YouTubePlayerView + Watch Fallback, or Mini-Player)
+            val controller = activeController
+            if (controller != null) {
                 Box(
                     modifier = if (isPlayerMinimized) {
                         Modifier.align(Alignment.BottomCenter)
@@ -186,17 +222,9 @@ fun YouTubeSpaceScreen(
                     }
                 ) {
                     YouTubeDualPlayerOverlay(
-                        watchUrl = watchUrl,
+                        controller = controller,
                         isMinimized = isPlayerMinimized,
-                        onMinimizedChange = { isPlayerMinimized = it },
-                        onOpenNewVideo = { nextUrl ->
-                            activeWatchUrl = nextUrl
-                            isPlayerMinimized = false
-                        },
-                        onClose = {
-                            activeWatchUrl = null
-                            isPlayerMinimized = false
-                        }
+                        onMinimizedChange = { isPlayerMinimized = it }
                     )
                 }
             }
@@ -277,8 +305,7 @@ private fun PivotItem(
             text = label,
             color = tint,
             fontSize = 10.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            maxLines = 1
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )
     }
 }

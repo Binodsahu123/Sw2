@@ -48,6 +48,7 @@ dependencies {
     implementation(libs.coil.video)
     implementation("androidx.media:media:1.7.0")
     implementation(libs.androidx.webkit)
+    implementation(libs.androidyoutubeplayer.core)
     implementation(libs.accompanist.permissions)
     implementation(project(":notification-engine"))
     implementation(project(":audio-engine"))

@@ -7,12 +7,14 @@ import java.util.Locale
 import java.util.regex.Pattern
 
 /**
- * URL, section, and pivot navigation helpers ported from Youto's YouTubeLinks / YouTubeSection / YouTubePivotNavigation.
+ * URL, section, embed-eligibility, and pivot navigation helpers matching Youto's
+ * `YouTubeLinks`, `YouTubeSection`, and `YouTubePivotNavigation`.
  */
 object YouTubeLinks {
     const val HOME_URL = "https://m.youtube.com/"
     private val SHORTS_PATTERN = Pattern.compile("/shorts(?:/([A-Za-z0-9_-]{11}))?/?")
     private val VIDEO_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{11}$")
+    private val PLAYLIST_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{2,128}$")
 
     fun isYouTubePage(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
@@ -37,8 +39,23 @@ object YouTubeLinks {
         }
     }
 
+    fun isBrowsePage(url: String?): Boolean {
+        if (!isYouTubePage(url) || videoId(url) != null || isShorts(url)) return false
+        return try {
+            val path = URI(url).rawPath.orEmpty()
+            path != "/watch" && path != "/redirect"
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Matches Youto's `YouTubeLinks.useEmbedded(url, inShorts)`: true for watchable non-Shorts videos. */
+    fun useEmbedded(url: String?, inShorts: Boolean = false): Boolean =
+        !inShorts && !isShorts(url) && videoId(url) != null
+
     fun videoId(url: String?): String? {
         if (url.isNullOrBlank()) return null
+        if (VIDEO_ID_PATTERN.matcher(url).matches()) return url
         return try {
             val uri = URI(url)
             val host = uri.host?.lowercase(Locale.ROOT) ?: return null
@@ -48,24 +65,33 @@ object YouTubeLinks {
             }
             if (host != "youtube.com" && !host.endsWith(".youtube.com")) return null
             val path = uri.rawPath.orEmpty()
-            if (path.startsWith("/shorts/")) {
-                val parts = path.split('/')
-                val id = parts.getOrNull(2)
-                if (!id.isNullOrBlank() && VIDEO_ID_PATTERN.matcher(id).matches()) return id
+            val segment = when {
+                path.startsWith("/shorts/") -> path.removePrefix("/shorts/").split('/').firstOrNull()
+                path.startsWith("/embed/") -> path.removePrefix("/embed/").split('/').firstOrNull()
+                path.startsWith("/live/") -> path.removePrefix("/live/").split('/').firstOrNull()
+                path.startsWith("/v/") -> path.removePrefix("/v/").split('/').firstOrNull()
+                else -> null
             }
-            if (path.startsWith("/embed/")) {
-                val id = path.removePrefix("/embed/").split('/').firstOrNull()
-                if (!id.isNullOrBlank() && VIDEO_ID_PATTERN.matcher(id).matches()) return id
+            if (!segment.isNullOrBlank() && VIDEO_ID_PATTERN.matcher(segment).matches()) {
+                return segment
             }
-            val v = queryParameter(url, "v")
-            if (!v.isNullOrBlank() && VIDEO_ID_PATTERN.matcher(v).matches()) v else null
+            queryParameter(url, "v")?.takeIf { VIDEO_ID_PATTERN.matcher(it).matches() }
         } catch (_: Exception) {
             null
         }
     }
 
     fun playlistId(url: String?): String {
-        return queryParameter(url, "list").orEmpty()
+        if (!isYouTubePage(url)) return ""
+        val list = queryParameter(url, "list") ?: return ""
+        if (!PLAYLIST_ID_PATTERN.matcher(list).matches()) return ""
+        if (list.startsWith("RD", ignoreCase = true)) return ""
+        return list
+    }
+
+    fun samePlaylist(firstUrl: String?, secondUrl: String?): Boolean {
+        val list = playlistId(firstUrl)
+        return list.isNotEmpty() && list == playlistId(secondUrl)
     }
 
     fun queryParameter(url: String?, key: String): String? {
@@ -86,8 +112,7 @@ object YouTubeLinks {
 
     fun watchAddress(urlOrId: String?): String {
         if (urlOrId.isNullOrBlank()) return ""
-        val id = if (VIDEO_ID_PATTERN.matcher(urlOrId).matches()) urlOrId else videoId(urlOrId)
-        if (id.isNullOrBlank()) return ""
+        val id = videoId(urlOrId) ?: return ""
         var out = "https://m.youtube.com/watch?v=$id"
         val list = queryParameter(urlOrId, "list")
         val index = queryParameter(urlOrId, "index")

@@ -6,9 +6,16 @@ import com.swift.browser.videoengine.controls.VideoAspectRatioController
 import com.swift.browser.videoengine.model.VideoItem
 import com.swift.browser.videoengine.playback.VideoQueueManager
 import com.swift.browser.videoengine.pip.PictureInPictureManager
-import com.swift.browser.videoengine.youtube.EMBED_PARENT_ORIGIN
+import android.net.Uri
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import com.swift.browser.videoengine.youtube.PlayerQualityMapper
+import com.swift.browser.videoengine.youtube.StartupRecovery
+import com.swift.browser.videoengine.youtube.WatchRecovery
+import com.swift.browser.videoengine.youtube.YouTubeAdBlockWebViewFactory
+import com.swift.browser.videoengine.youtube.YouTubeDualPlayerController
 import com.swift.browser.videoengine.youtube.YouTubeLinks
-import com.swift.browser.videoengine.youtube.YouTubeWebViewFactory
+import com.swift.browser.videoengine.youtube.YouTubePlayerSettingsBridge
 import com.swift.browser.videoengine.youtube.buildNextVideoScript
 import com.swift.browser.videoengine.youtube.buildPlaylistQueueScript
 import com.swift.browser.videoengine.youtube.buildSettingsPayload
@@ -1294,8 +1301,21 @@ class VideoEngineUnitTest {
         assertTrue(YouTubeLinks.isYouTubePage("https://youtu.be/dQw4w9WgXcQ"))
         assertFalse(YouTubeLinks.isYouTubePage("https://example.com/watch?v=dQw4w9WgXcQ"))
         assertTrue(YouTubeLinks.isShorts("https://m.youtube.com/shorts/abc12345678"))
+        assertTrue(YouTubeLinks.isBrowsePage("https://m.youtube.com/feed/subscriptions"))
+        assertFalse(YouTubeLinks.isBrowsePage("https://m.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertTrue(YouTubeLinks.useEmbedded("https://m.youtube.com/watch?v=dQw4w9WgXcQ", inShorts = false))
+        assertFalse(YouTubeLinks.useEmbedded("https://m.youtube.com/shorts/abc12345678", inShorts = false))
         assertEquals("dQw4w9WgXcQ", YouTubeLinks.videoId("https://youtu.be/dQw4w9WgXcQ"))
         assertEquals("dQw4w9WgXcQ", YouTubeLinks.videoId("https://m.youtube.com/embed/dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", YouTubeLinks.videoId("https://m.youtube.com/live/dQw4w9WgXcQ"))
+        assertEquals("PL123", YouTubeLinks.playlistId("https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123"))
+        assertEquals("", YouTubeLinks.playlistId("https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=RDxyz123"))
+        assertTrue(
+            YouTubeLinks.samePlaylist(
+                "https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123&index=1",
+                "https://m.youtube.com/playlist?list=PL123"
+            )
+        )
         assertEquals(
             "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
             YouTubeLinks.watchAddress("https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=RDxyz123")
@@ -1315,7 +1335,15 @@ class VideoEngineUnitTest {
         assertEquals("dQw4w9WgXcQ", payload.getString("video"))
         assertEquals("quality", payload.getString("op"))
         assertEquals("hd720", payload.getString("value"))
-        assertEquals("https://www.youtube.com", EMBED_PARENT_ORIGIN)
+        assertEquals("https://www.youtube.com", YouTubePlayerSettingsBridge.IFRAME_EMBED_ORIGIN)
+
+        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
+        assertEquals("https://${ctx.packageName}", YouTubePlayerSettingsBridge.parentOrigin(ctx))
+        val bridgeScript = YouTubePlayerSettingsBridge.buildCombinedBridgeScript(ctx)
+        assertTrue(bridgeScript.contains("https://${ctx.packageName}"))
+        assertFalse(bridgeScript.contains("__YOUTO_PARENT_ORIGIN__"))
+        assertEquals("720p", PlayerQualityMapper.label("hd720"))
+        assertTrue(PlayerQualityMapper.available(listOf("hd720", "invalid")).contains("auto"))
 
         val nextOut = buildNextVideoScript(
             rawJs = "(function(c){ return __WATCH_ADDRESS__ + ':' + c; })(__CURRENT_VIDEO__)",
@@ -1333,7 +1361,6 @@ class VideoEngineUnitTest {
         assertFalse(queueOut.contains("__QUEUE_ADDRESS__"))
         assertTrue(queueOut.contains("PL123"))
 
-        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
         val pipManager = PictureInPictureManager(ctx)
         assertFalse(pipManager.enterPictureInPicture(null, true))
         val expectedAssets = listOf(
@@ -1348,8 +1375,78 @@ class VideoEngineUnitTest {
             "youtube-pivots.js"
         )
         expectedAssets.forEach { asset ->
-            assertTrue("Missing or empty asset youtube/$asset", YouTubeWebViewFactory.readAsset(ctx, asset).isNotBlank())
+            assertTrue(
+                "Missing or empty asset youtube/$asset",
+                YouTubeAdBlockWebViewFactory.readAsset(ctx, asset).isNotBlank()
+            )
         }
+    }
+
+    @Test
+    fun testWatchRecoveryAndStartupRecovery() {
+        val recovery = WatchRecovery()
+        recovery.begin("vid12345678", 1)
+        recovery.observe("vid12345678", isPlaying = true, second = 1.0f)
+        recovery.observe("vid12345678", isPlaying = true, second = 1.01f)
+        assertTrue(recovery.take("vid12345678", 1, shouldRetry = true))
+        assertFalse(recovery.take("vid12345678", 1, shouldRetry = true))
+
+        recovery.begin("vid12345678", 2)
+        recovery.observe("vid12345678", isPlaying = true, second = 1.0f)
+        recovery.observe("vid12345678", isPlaying = true, second = 1.5f)
+        assertFalse(recovery.take("vid12345678", 2, shouldRetry = true))
+
+        assertEquals(
+            StartupRecovery.Step.OFFER_RETRY,
+            StartupRecovery.step(30, ready = true, buffering = false, hasDuration = false, waitingToPlay = true, sameAction = true)
+        )
+        assertEquals(
+            StartupRecovery.Step.RELOAD,
+            StartupRecovery.step(14, ready = true, buffering = false, hasDuration = false, waitingToPlay = true, sameAction = true)
+        )
+        assertEquals(0f, StartupRecovery.resumeAt(second = 99f, duration = 100f, ended = false), 0.001f)
+        assertEquals(42f, StartupRecovery.resumeAt(second = 42f, duration = 100f, ended = false), 0.001f)
+    }
+
+    @Test
+    fun testYouTubeShouldInterceptRequestSafeOffMainThread() {
+        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
+        val webView = WebView(ctx)
+        val client = YouTubeAdBlockWebViewFactory.configureBrowseWebView(
+            context = ctx,
+            webView = webView,
+            tabId = "yt_test_browse",
+            onUrlChanged = {},
+            onWatchVideoRequested = {},
+            onBlockedAd = {}
+        )
+        assertEquals(YouTubeLinks.HOME_URL, client.currentTrackedUrl())
+        client.updateTrackedUrl("https://m.youtube.com/feed/subscriptions")
+        assertEquals("https://m.youtube.com/feed/subscriptions", client.currentTrackedUrl())
+
+        val fakeRequest = object : WebResourceRequest {
+            override fun getUrl(): Uri = Uri.parse("https://m.youtube.com/")
+            override fun isForMainFrame(): Boolean = true
+            override fun isRedirect(): Boolean = false
+            override fun hasGesture(): Boolean = false
+            override fun getMethod(): String = "GET"
+            override fun getRequestHeaders(): MutableMap<String, String> = mutableMapOf()
+        }
+
+        // Regression check: must never touch webView.url from a background thread (which throws on Android)
+        var workerFailure: Throwable? = null
+        val thread = Thread {
+            try {
+                client.shouldInterceptRequest(webView, fakeRequest)
+            } catch (t: Throwable) {
+                workerFailure = t
+            }
+        }
+        thread.start()
+        thread.join(3000)
+        assertNull("shouldInterceptRequest threw on background thread: ${workerFailure?.message}", workerFailure)
+        assertNotNull(YouTubeDualPlayerController.playbackRateFromFloat(1.5f))
+        webView.destroy()
     }
 }
 
