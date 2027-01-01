@@ -20,8 +20,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.webkit.WebSettingsCompat
-import androidx.webkit.WebViewFeature
 import com.swift.browser.adblockrustengine.webview.AdBlockWebViewHook
 import com.swift.browser.audioengine.WebMediaPlaybackController
 import com.swift.browser.cookieengine.CookieEngineApi
@@ -216,9 +214,7 @@ object YouTubeAdBlockWebViewFactory {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 safeBrowsingEnabled = true
             }
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.OFF_SCREEN_PRE_RASTER)) {
-                runCatching { WebSettingsCompat.setOffscreenPreRaster(this, true) }
-            }
+            offscreenPreRaster = true
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching { webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) }
