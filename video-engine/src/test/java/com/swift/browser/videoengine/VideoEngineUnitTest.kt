@@ -1340,7 +1340,7 @@ class VideoEngineUnitTest {
         val ctx = org.robolectric.RuntimeEnvironment.getApplication()
         assertEquals("https://${ctx.packageName}", YouTubePlayerSettingsBridge.parentOrigin(ctx))
         val bridgeScript = YouTubePlayerSettingsBridge.buildCombinedBridgeScript(ctx)
-        assertTrue(bridgeScript.contains("https://${ctx.packageName}"))
+        assertTrue(bridgeScript.replace("\\/", "/").contains("https://${ctx.packageName}"))
         assertFalse(bridgeScript.contains("__YOUTO_PARENT_ORIGIN__"))
         assertEquals("720p", PlayerQualityMapper.label("hd720"))
         assertTrue(PlayerQualityMapper.available(listOf("hd720", "invalid")).contains("auto"))
