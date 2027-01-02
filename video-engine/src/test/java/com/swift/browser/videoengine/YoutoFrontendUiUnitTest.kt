@@ -361,6 +361,13 @@ class YoutoFrontendUiUnitTest {
         assertEquals(View.INVISIBLE, stage.browseWebView.visibility)
         assertTrue(stage.isBrowseErrorVisible())
 
+        // Chromium commits its internal error page for the failed navigation; overlay must stay up
+        client.onPageFinished(stage.browseWebView, "https://m.youtube.com/")
+        assertEquals(View.INVISIBLE, stage.browseWebView.visibility)
+        assertTrue(stage.isBrowseErrorVisible())
+
+        // Subsequent retry navigation succeeds cleanly
+        client.onPageStarted(stage.browseWebView, "https://m.youtube.com/", null)
         client.onPageCommitVisible(stage.browseWebView, "https://m.youtube.com/")
         assertEquals(View.VISIBLE, stage.browseWebView.visibility)
         assertFalse(stage.isBrowseErrorVisible())
